@@ -1,18 +1,27 @@
 """Disassemble the bytecode that panel buttons and tasks run.
 
-Instructions seen so far (see ``EEPROM-FINDINGS.md`` in the workspace):
+It's System Builder's task language, compiled. Instructions seen so far (see
+``EEPROM-FINDINGS.md`` in the workspace). "Confirmed" means a task written
+in System Builder compiled to exactly these bytes:
 
-- ``00``: end.
+- ``00``: end (``Null``). Confirmed.
+- ``04 TIME16``: ``Delay``, in 20 ms units. Confirmed.
+- ``1c`` or ``5c`` and six bytes: send that DyNet packet (no checksum).
+  ``Preset()`` and ``ChannelLevel()`` compile to these. Confirmed.
+- ``16 NN``: run the device's local task NN (numbered from 0).
 - ``1d JJ 70 CH16 70 PR16 70 FADE24``: recall preset PR on logical channel
-  CH, join JJ, fade in 10 ms units.
+  CH, join JJ, fade in 10 ms units (button programs).
 - ``1f JJ 70 CH16 70 LV8 70 TIME24``: ramp channel CH to level LV.
 - ``21 JJ 70 CH16``: stop fading channel CH.
-- ``30 COND… 60 ADDR16``: jump to ADDR if COND holds. COND isn't decoded.
-- ``16 NN``: run the device's local task NN (numbered from 0).
-- ``1c`` or ``5c`` and six bytes: send that DyNet packet (no checksum).
+- ``30`` LDA, ``31`` STA, ``38`` CMP, ``36`` INC: confirmed.
+  ``40`` AND: inferred from a button program.
+- ``50 60 ADDR16`` BRZ: confirmed. ``55`` BNE: inferred.
 
-Operands that start with ``70`` are literal values; their width depends on
-their role. Anything else ends the disassembly with `Unknown`.
+Operands of LDA, STA, CMP and AND have an addressing mode: ``70 NN`` is
+immediate (``#NN``), ``80+N`` is tilde memory ``~N``, and ``40 PP CH`` reads
+port PP of logical channel CH (inferred). In the channel instructions,
+``70`` starts a literal whose width depends on its role. Anything else ends
+the disassembly with `Unknown`.
 """
 
 from __future__ import annotations
@@ -23,9 +32,17 @@ from typing import Final
 from .image import DecodeError, Image
 
 TIME_UNIT_MS: Final = 10
-"""Fades and ramp times count in this many milliseconds."""
+"""Fades and ramp times in channel instructions count in this many ms."""
+DELAY_UNIT_MS: Final = 20
+"""``Delay`` counts in this many milliseconds."""
 LITERAL: Final = 0x70
 CODE_ADDRESS: Final = 0x60
+PORT: Final = 0x40
+MEMORY: Final = range(0x80, 0xC0)
+"""Tilde memory ``~0``-``~63``."""
+ACCUMULATOR_OPS: Final = {0x30: "LDA", 0x31: "STA", 0x38: "CMP", 0x40: "AND"}
+BRANCHES: Final = {0x50: "BRZ", 0x55: "BNE"}
+PLAIN_OPS: Final = {0x36: "INC"}
 LOGICAL_PACKET: Final = 0x1C
 PHYSICAL_PACKET: Final = 0x5C
 PACKET_LENGTH: Final = 7
@@ -77,12 +94,39 @@ class StopFade(Instruction):
     channel: int
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class JumpIf(Instruction):
-    """Jump if a condition holds (``30``). The condition isn't decoded."""
+@dataclass(frozen=True, slots=True)
+class Operand:
+    """An operand of LDA, STA, CMP or AND."""
 
-    condition: bytes
+    mode: str
+    """``immediate``, ``memory`` (tilde memory) or ``port``."""
+    value: int
+    """The immediate value, the tilde memory number, or the port number."""
+    channel: int | None = None
+    """For a port: the logical channel it's read for."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Op(Instruction):
+    """An accumulator instruction such as ``LDA #7`` or ``INC``."""
+
+    mnemonic: str
+    operand: Operand | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Branch(Instruction):
+    """A branch such as ``BRZ`` to a code address."""
+
+    mnemonic: str
     target: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Delay(Instruction):
+    """Wait (``04``)."""
+
+    ms: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -134,15 +178,27 @@ class _Reader:
         return self.image.read(self.start, self.address - self.start)
 
 
-def _jump(reader: _Reader) -> tuple[bytes, int]:
-    """Read ``COND… 60 ADDR16``, the condition being everything before 60."""
-    condition = bytearray()
-    while (byte := reader.byte()) != CODE_ADDRESS:
-        condition.append(byte)
-    return bytes(condition), int.from_bytes(reader.take(2))
+def _operand(reader: _Reader) -> Operand:
+    mode = reader.byte()
+    if mode == LITERAL:
+        return Operand("immediate", reader.byte())
+    if mode in MEMORY:
+        return Operand("memory", mode - MEMORY.start)
+    if mode == PORT:
+        port, channel = reader.take(2)
+        return Operand("port", port, channel)
+    msg = f"unknown addressing mode 0x{mode:02x} at 0x{reader.address - 1:04x}"
+    raise DecodeError(msg)
 
 
-def _decode_one(  # noqa: PLR0911 - one return per opcode
+def _target(reader: _Reader) -> int:
+    if reader.byte() != CODE_ADDRESS:
+        msg = f"expected a code address at 0x{reader.address - 1:04x}"
+        raise DecodeError(msg)
+    return int.from_bytes(reader.take(2))
+
+
+def _decode_one(  # noqa: PLR0911, C901 - one return per opcode
     image: Image, address: int, limit: int
 ) -> Instruction:
     reader = _Reader(image, address, limit)
@@ -179,11 +235,26 @@ def _decode_one(  # noqa: PLR0911 - one return per opcode
         join = reader.byte()
         channel = reader.literal(2)
         return StopFade(address=address, raw=reader.raw(), join=join, channel=channel)
-    if opcode == 0x30:
-        condition, target = _jump(reader)
-        return JumpIf(
-            address=address, raw=reader.raw(), condition=condition, target=target
+    if opcode in ACCUMULATOR_OPS:
+        operand = _operand(reader)
+        return Op(
+            address=address,
+            raw=reader.raw(),
+            mnemonic=ACCUMULATOR_OPS[opcode],
+            operand=operand,
         )
+    if opcode in PLAIN_OPS:
+        return Op(
+            address=address, raw=reader.raw(), mnemonic=PLAIN_OPS[opcode], operand=None
+        )
+    if opcode in BRANCHES:
+        target = _target(reader)
+        return Branch(
+            address=address, raw=reader.raw(), mnemonic=BRANCHES[opcode], target=target
+        )
+    if opcode == 0x04:
+        ms = int.from_bytes(reader.take(2)) * DELAY_UNIT_MS
+        return Delay(address=address, raw=reader.raw(), ms=ms)
     if opcode == 0x16:
         task = reader.byte()
         return RunLocalTask(address=address, raw=reader.raw(), task=task)
@@ -198,7 +269,7 @@ def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
     """Disassemble the program at `start`, reading no further than `limit`.
 
     It follows the code straight through, and carries on past an `End` only
-    while a jump seen so far targets an address beyond it. On bytes it
+    while a branch seen so far targets an address beyond it. On bytes it
     doesn't understand it stops with an `Unknown` holding the next
     `UNKNOWN_SHOWN` bytes (fewer at `limit`).
     """
@@ -214,7 +285,7 @@ def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
             break
         program.append(instruction)
         address += len(instruction.raw)
-        if isinstance(instruction, JumpIf):
+        if isinstance(instruction, Branch):
             targets.add(instruction.target)
         if isinstance(instruction, End) and not any(t >= address for t in targets):
             break

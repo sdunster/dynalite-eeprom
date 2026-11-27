@@ -16,9 +16,12 @@ from .devices import (
     Task,
 )
 from .program import (
+    Branch,
+    Delay,
     End,
     Instruction,
-    JumpIf,
+    Op,
+    Operand,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -47,10 +50,29 @@ def _target(channels: Sequence[Channel], number: int) -> str:
     return f"logical channel {number}"
 
 
+def _operand(operand: Operand, channels: Sequence[Channel]) -> str:
+    match operand.mode:
+        case "immediate":
+            return f"#{operand.value}"
+        case "memory":
+            return f"~{operand.value}"
+    channel = operand.channel if operand.channel is not None else -1
+    return f"port 0x{operand.value:02x} of {_target(channels, channel)}"
+
+
 def _packet(packet: bytes) -> str:
     """Describe the DyNet packets tasks send, where the form is plain."""
     text = packet.hex(" ")
     sync, area, data1, opcode, data2, bank, join = packet
+    if sync == 0x1C and 0x80 <= opcode <= 0x83:
+        # data1 is the level, inverted (0xFF = 0 %, 0x01 = 100 %); data2 is
+        # the bank of four channels, offset by one (0xFF = channels 1-4).
+        channel = ((data2 + 1) & 0xFF) * 4 + (opcode - 0x80) + 1
+        percent = round((0xFF - data1) * 100 / 0xFE)
+        return (
+            f"{text}  (area {area} channel {channel}: {percent}%, "
+            f"fade {_seconds(bank * 20)}, join 0x{join:02x})"
+        )
     if sync == 0x1C and opcode in _PACKET_PRESET_OPCODES:
         preset = _PACKET_PRESET_OPCODES[opcode] + 8 * bank
         fade = (data1 + (data2 << 8)) * 20
@@ -61,7 +83,7 @@ def _packet(packet: bytes) -> str:
     return text
 
 
-def describe(  # noqa: PLR0911 - one return per kind of instruction
+def describe(  # noqa: PLR0911, C901 - one case per kind of instruction
     instruction: Instruction, channels: Sequence[Channel] = ()
 ) -> str:
     """Describe one instruction, resolving channel numbers through `channels`."""
@@ -81,8 +103,14 @@ def describe(  # noqa: PLR0911 - one return per kind of instruction
             )
         case StopFade(join=join, channel=channel):
             return f"stop fade on {_target(channels, channel)}, join 0x{join:02x}"
-        case JumpIf(condition=condition, target=target):
-            return f"if [{condition.hex(' ')}] goto 0x{target:04x}"
+        case Op(mnemonic=mnemonic, operand=None):
+            return mnemonic
+        case Op(mnemonic=mnemonic, operand=Operand() as operand):
+            return f"{mnemonic} {_operand(operand, channels)}"
+        case Branch(mnemonic=mnemonic, target=target):
+            return f"{mnemonic} 0x{target:04x}"
+        case Delay(ms=ms):
+            return f"delay {_seconds(ms)}"
         case RunLocalTask(task=task):
             return f"run local task {task + 1}"
         case SendPacket(packet=packet):
@@ -170,6 +198,9 @@ def render(memory: DeviceMemory) -> str:
             lines += _relay_controller(memory)
         case Gateway():
             lines += _tasks(memory.tasks, memory.channels)
+    for index, value in sorted(memory.persistent.items()):
+        named = memory.persistent_names.get(index)
+        lines.append(f"${index} = 0x{value:02x}" + (f" ({named})" if named else ""))
     for address, size in memory.other_text_sections:
         lines.append(f"text sub-section at 0x{address:04x}, {size} bytes: not shown")
     lines.extend(f"note: {note}" for note in memory.notes)

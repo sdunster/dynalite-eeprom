@@ -6,7 +6,15 @@ import pytest
 
 from dynalite_eeprom import Channel, End, Unknown, decode, describe, render, to_data
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, main, run
-from dynalite_eeprom.program import JumpIf, RampToLevel, RunLocalTask, SendPacket
+from dynalite_eeprom.program import (
+    Branch,
+    Delay,
+    Op,
+    Operand,
+    RampToLevel,
+    RunLocalTask,
+    SendPacket,
+)
 
 from .builder import MemoryBuilder
 from .test_devices import PACKET, panel, sensor
@@ -22,8 +30,28 @@ def test_describe_resolves_channels() -> None:
     )
     assert describe(ramp) == "ramp logical channel 1 to 10% over 5 s, join 0xff"
     assert describe(End(address=0, raw=b"\x00")) == "end"
-    jump = JumpIf(address=0, raw=b"", condition=b"\x40\x1a", target=0x21CB)
-    assert describe(jump) == "if [40 1a] goto 0x21cb"
+    lda = Op(address=0, raw=b"", mnemonic="LDA", operand=Operand("port", 0x1A, 0))
+    assert describe(lda, channels) == "LDA port 0x1a of area 5 all channels"
+    port_without_channel = Operand("port", 0x1A)
+    assert describe(
+        Op(address=0, raw=b"", mnemonic="LDA", operand=port_without_channel)
+    ) == ("LDA port 0x1a of logical channel -1")
+    assert (
+        describe(
+            Op(address=0, raw=b"", mnemonic="CMP", operand=Operand("immediate", 4))
+        )
+        == "CMP #4"
+    )
+    assert (
+        describe(Op(address=0, raw=b"", mnemonic="STA", operand=Operand("memory", 2)))
+        == "STA ~2"
+    )
+    assert describe(Op(address=0, raw=b"", mnemonic="INC", operand=None)) == "INC"
+    assert (
+        describe(Branch(address=0, raw=b"", mnemonic="BRZ", target=0x44EA))
+        == "BRZ 0x44ea"
+    )
+    assert describe(Delay(address=0, raw=b"", ms=2500)) == "delay 2.5 s"
     assert describe(Unknown(address=0, raw=b"\xab\xff")) == "unknown: ab ff"
     assert describe(RunLocalTask(address=0, raw=b"", task=0)) == "run local task 1"
 
@@ -32,6 +60,10 @@ def test_describe_packets() -> None:
     preset_9 = bytes.fromhex("1c 05 64 00 00 01 ff")
     assert describe(SendPacket(address=0, raw=b"", packet=preset_9)) == (
         "send 1c 05 64 00 00 01 ff  (area 5: preset 9, fade 2 s, join 0xff)"
+    )
+    level = bytes.fromhex("1c 13 80 81 ff 23 ff")
+    assert describe(SendPacket(address=0, raw=b"", packet=level)) == (
+        "send 1c 13 80 81 ff 23 ff  (area 19 channel 2: 50%, fade 0.7 s, join 0xff)"
     )
     physical = bytes.fromhex("5c dc 5a 10 01 00 00")
     assert describe(SendPacket(address=0, raw=b"", packet=physical)) == (
@@ -156,3 +188,13 @@ def test_undecoded_text_never_appears_in_output() -> None:
     assert "secret" not in render(memory)
     assert "secret" not in json.dumps(to_data(memory))
     assert memory.other_text_sections
+
+
+def test_render_persistent_memory() -> None:
+    builder = panel()
+    builder.section(0xFED0, 0x01, b"", slot=17, size=0x120)
+    builder.put(0xFEF0, b"\xa5").put(0xFEF1, b"\x01")
+    builder.text(0x3A00, {"PMN0": "index 0"})
+    lines = render(decode(builder.image())).splitlines()
+    assert "$0 = 0xa5 (index 0)" in lines
+    assert "$1 = 0x01" in lines

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from .container import (
+    DATA,
     Header,
     Section,
     container_pointers,
@@ -19,7 +20,7 @@ from .container import (
     read_stamp,
     section_at,
 )
-from .image import NO_POINTER, DecodeError, Image
+from .image import BLANK, NO_POINTER, DecodeError, Image
 from .program import Instruction, disassemble
 
 if TYPE_CHECKING:
@@ -49,6 +50,9 @@ from the button types that use them, not confirmed."""
 OUTPUTS_BY_MODEL: Final = {949: 12}
 """Output channels of relay controllers, by model ID (949 = DDRC1220FR)."""
 MOTION_LED_BIT: Final = 0x04
+PERSISTENT_SECTION_SIZE: Final = 0x120
+"""The persistent memory section: a header, then 256 bytes at +0x20."""
+PERSISTENT_ENTRIES: Final = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +134,12 @@ class DeviceMemory:
     hold credentials, so their contents are never included."""
     sections: dict[int, Section] = field(default_factory=dict)
     channels: list[Channel] = field(default_factory=list)
+    persistent: dict[int, int] = field(default_factory=dict)
+    """Persistent memory (``$0``-``$255``) that's set: not 0xFF, or named.
+    Tasks read and write it; the device saves changes at most every 15
+    minutes."""
+    persistent_names: dict[int, str] = field(default_factory=dict)
+    """Names System Builder gave persistent memory entries."""
     notes: list[str] = field(default_factory=list)
     """Parts that couldn't be decoded, and why."""
 
@@ -195,6 +205,25 @@ def _read_text(image: Image, memory: DeviceMemory) -> None:
                 continue
             key, _, value = text.decode("ascii").partition("=")
             memory.text[key] = value
+
+
+def _read_persistent(image: Image, memory: DeviceMemory) -> None:
+    """Read persistent memory and the names System Builder gave its entries.
+
+    It's the data section of 0x120 bytes (its directory slot differs by
+    device type). System Builder wrote ``$0`` to its +0x20 and ``$255`` to
+    its +0x11F, and stores names as ``PMN<n>=`` text.
+    """
+    for key, name in memory.text.items():
+        if key.startswith("PMN") and key[3:].isdigit():
+            memory.persistent_names[int(key[3:])] = name
+    for section in memory.sections.values():
+        if section.kind == DATA and section.size == PERSISTENT_SECTION_SIZE:
+            values = image.read(section.address + 0x20, PERSISTENT_ENTRIES)
+            for index, value in enumerate(values):
+                if value != BLANK or index in memory.persistent_names:
+                    memory.persistent[index] = value
+            return
 
 
 def _read_channels(image: Image, section: Section) -> list[Channel]:
@@ -378,6 +407,7 @@ def decode(image: Image) -> DeviceMemory:
         return memory
     memory.sections = read_directory(image)
     _attempt(memory, "text", lambda: _read_text(image, memory))
+    _read_persistent(image, memory)
     if (channels := memory.sections.get(CHANNEL_SLOT)) is not None and not isinstance(
         memory, Gateway
     ):

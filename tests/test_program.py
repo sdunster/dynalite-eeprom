@@ -1,7 +1,10 @@
 from dynalite_eeprom import (
+    Branch,
+    Delay,
     End,
     Image,
-    JumpIf,
+    Op,
+    Operand,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -11,7 +14,7 @@ from dynalite_eeprom import (
     disassemble,
 )
 
-from .builder import END, jump_if, ramp, recall, stop
+from .builder import BNE, BRZ, END, branch, lda_port, ramp, recall, stop
 
 
 def run(code: bytes, start: int = 0, limit: int | None = None) -> list[object]:
@@ -42,17 +45,66 @@ def test_ramp_and_stop() -> None:
     assert (second.channel, second.join) == (0x0E, 1)
 
 
-def test_toggle_follows_the_jump_past_end() -> None:
+def test_toggle_follows_the_branch_past_end() -> None:
     on = recall(0x0F, 1, 0)
     off = recall(0x0F, 4, 0)
     target = 8 + len(on) + 1
-    code = jump_if(b"\x40\x1a\x0f\x55", target) + on + END + off + END
+    code = lda_port(0x1A, 0x0F) + branch(BNE, target) + on + END + off + END
     program = run(code + b"\x1d")  # bytes after the last end are not read
     kinds = [type(i).__name__ for i in program]
-    assert kinds == ["JumpIf", "RecallPreset", "End", "RecallPreset", "End"]
-    jump = program[0]
-    assert isinstance(jump, JumpIf)
-    assert (jump.condition, jump.target) == (b"\x40\x1a\x0f\x55", target)
+    assert kinds == ["Op", "Branch", "RecallPreset", "End", "RecallPreset", "End"]
+    assert program[0] == Op(
+        address=0,
+        raw=lda_port(0x1A, 0x0F),
+        mnemonic="LDA",
+        operand=Operand("port", 0x1A, 0x0F),
+    )
+    assert program[1] == Branch(
+        address=4, raw=branch(BNE, target), mnemonic="BNE", target=target
+    )
+
+
+def test_compiled_task_from_system_builder() -> None:
+    # Task2 of the 2026-11-28 probe, as System Builder compiled it at 0x44db:
+    # LDA #7 / CMP #4 / BRZ Done / LDA ~1 / INC / STA ~2 / Done: Null
+    code = bytes.fromhex("30 70 07 38 70 04 50 60 00 0f 30 81 36 31 82 00")
+    program = run(code)
+    described = [
+        (type(i).__name__, getattr(i, "mnemonic", None), getattr(i, "operand", None))
+        for i in program
+    ]
+    assert described == [
+        ("Op", "LDA", Operand("immediate", 7)),
+        ("Op", "CMP", Operand("immediate", 4)),
+        ("Branch", "BRZ", None),
+        ("Op", "LDA", Operand("memory", 1)),
+        ("Op", "INC", None),
+        ("Op", "STA", Operand("memory", 2)),
+        ("End", None, None),
+    ]
+    assert program[2] == Branch(
+        address=6, raw=branch(BRZ, 0x0F), mnemonic="BRZ", target=0x0F
+    )
+
+
+def test_delay_and_and() -> None:
+    program = run(bytes.fromhex("04 00 7d 40 70 01") + END)
+    assert program[0] == Delay(address=0, raw=bytes.fromhex("04 00 7d"), ms=2500)
+    assert program[1] == Op(
+        address=3,
+        raw=bytes.fromhex("40 70 01"),
+        mnemonic="AND",
+        operand=Operand("immediate", 1),
+    )
+
+
+def test_bad_operands_are_unknown() -> None:
+    (unknown,) = run(bytes.fromhex("30 20 01") + END)  # no such addressing mode
+    assert isinstance(unknown, Unknown)
+    (unknown,) = run(
+        bytes.fromhex("50 70 00 10") + END
+    )  # branch without a code address
+    assert isinstance(unknown, Unknown)
 
 
 def test_tasks_packets_and_local_tasks() -> None:

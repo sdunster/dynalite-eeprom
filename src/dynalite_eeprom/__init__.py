@@ -22,9 +22,12 @@ from .devices import (
 )
 from .image import DecodeError, Image
 from .program import (
+    Branch,
+    Delay,
     End,
     Instruction,
-    JumpIf,
+    Op,
+    Operand,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -36,9 +39,11 @@ from .program import (
 from .report import describe, render, to_data
 
 __all__ = [
+    "Branch",
     "Button",
     "Channel",
     "DecodeError",
+    "Delay",
     "DeviceMemory",
     "End",
     "Event",
@@ -47,7 +52,8 @@ __all__ = [
     "Image",
     "Indicator",
     "Instruction",
-    "JumpIf",
+    "Op",
+    "Operand",
     "Output",
     "Panel",
     "RampToLevel",

@@ -35,8 +35,17 @@ def stop(channel: int, join: int = 0xFF) -> bytes:
     return bytes((0x21, join)) + literal(channel, 2)
 
 
-def jump_if(condition: bytes, target: int) -> bytes:
-    return b"\x30" + condition + b"\x60" + target.to_bytes(2)
+def lda_port(port: int, channel: int) -> bytes:
+    """``LDA`` port `port` of logical channel `channel`."""
+    return bytes((0x30, 0x40, port, channel))
+
+
+def branch(opcode: int, target: int) -> bytes:
+    return bytes((opcode, 0x60)) + target.to_bytes(2)
+
+
+BRZ = 0x50
+BNE = 0x55
 
 
 END = b"\x00"

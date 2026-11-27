@@ -9,7 +9,7 @@ from dynalite_eeprom import (
     decode,
 )
 
-from .builder import DATA, END, MemoryBuilder, jump_if, ramp, recall, stop
+from .builder import BNE, DATA, END, MemoryBuilder, branch, lda_port, ramp, recall, stop
 
 PACKET = bytes.fromhex("1c 14 32 00 00 00 ff")
 
@@ -34,7 +34,7 @@ def panel() -> MemoryBuilder:
                 ramp(0x0F, 0xFE, 0x1F4) + END,
                 stop(0x0F) + END,
             ],
-            [jump_if(b"\x40\x1a\x10\x55", 0x21DD) + on + END + off + END],
+            [lda_port(0x1A, 0x10) + branch(BNE, 0x21DD) + on + END + off + END],
         ],
     )
     builder.indicators(
@@ -66,7 +66,8 @@ def test_panel() -> None:
     assert isinstance(recall_1, RecallPreset)
     assert (recall_1.channel, recall_1.preset, recall_1.fade_ms) == (0x0E, 1, 2000)
     assert [type(i).__name__ for i in third.events[0].program] == [
-        "JumpIf",
+        "Op",
+        "Branch",
         "RecallPreset",
         "End",
         "RecallPreset",
@@ -221,3 +222,20 @@ def test_unknown_device_code() -> None:
     memory = decode(MemoryBuilder(device_code=0x64, model_id=1117).image())
     assert isinstance(memory, Unsupported)
     assert memory.notes == ["layout of device code 0x64 isn't known"]
+
+
+def test_persistent_memory_and_names() -> None:
+    builder = panel()
+    builder.section(0xFED0, DATA, b"", slot=17, size=0x120)
+    builder.put(0xFEF0, b"\xa5").put(0xFFEF, b"\x5a")
+    builder.text(
+        0x3A00, {"D": "Hall", "PMN0": "index 0", "PMN7": "spare", "PMNx": "no"}
+    )
+    memory = decode(builder.image())
+    assert memory.persistent == {0: 0xA5, 7: 0xFF, 255: 0x5A}
+    assert memory.persistent_names == {0: "index 0", 7: "spare"}
+
+
+def test_no_persistent_memory_section() -> None:
+    memory = decode(panel().image())
+    assert (memory.persistent, memory.persistent_names) == ({}, {})
