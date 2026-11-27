@@ -1,0 +1,223 @@
+from dynet_eeprom import (
+    Gateway,
+    Panel,
+    RecallPreset,
+    RelayController,
+    SendPacket,
+    Sensor,
+    Unsupported,
+    decode,
+)
+
+from .builder import DATA, END, MemoryBuilder, jump_if, ramp, recall, stop
+
+PACKET = bytes.fromhex("1c 14 32 00 00 00 ff")
+
+
+def panel() -> MemoryBuilder:
+    builder = MemoryBuilder()
+    builder.text(
+        0x3A00,
+        {"APM1": "Primary Mode", "D": "Hall", "SN": "0", "SW1": "On", "SW2": ""},
+        extra=[b"\x06\x00\x0d<Widgets/>"],
+    )
+    channels = [(1, 0)] * 14 + [(5, 0), (5, 0), (144, 0)]
+    builder.channels(channels)
+    on, off = recall(0x10, 1, 0), recall(0x10, 4, 0)
+    builder.buttons(
+        0x2150,
+        [
+            [recall(0x0E, 1, 0xC8) + END],
+            [
+                None,
+                recall(0x0F, 2, 0x64) + END,
+                ramp(0x0F, 0xFE, 0x1F4) + END,
+                stop(0x0F) + END,
+            ],
+            [jump_if(b"\x40\x1a\x10\x55", 0x21DD) + on + END + off + END],
+        ],
+    )
+    builder.indicators(
+        0x3200,
+        [
+            bytes.fromhex("7f 30 11 00 fe ff 00 00"),
+            bytes.fromhex("7f ff 11 00 fe ff ff ff"),
+        ],
+    )
+    builder.tasks(11, 0x4400, [PACKET + END, b"\x00", None])
+    return builder
+
+
+def test_panel() -> None:
+    memory = decode(panel().stamp(100).image())
+    assert isinstance(memory, Panel)
+    assert memory.name == "Hall"
+    assert memory.text["SW1"] == "On"
+    assert memory.stamp is not None
+    assert memory.other_text_sections == [(0x3A20 + 3 + 42 + 0x10, 0x0D)]
+    assert [c.area for c in memory.channels[14:]] == [5, 5, 144]
+    first, second, third = memory.buttons
+    assert (first.number, first.label, first.flags) == (1, "On", 0xFE)
+    assert second.label is None  # an empty label
+    assert third.label is None  # no label at all
+    assert [e.name for e in first.events] == ["press"]
+    assert [e.name for e in second.events] == ["short press", "hold", "release"]
+    recall_1 = first.events[0].program[0]
+    assert isinstance(recall_1, RecallPreset)
+    assert (recall_1.channel, recall_1.preset, recall_1.fade_ms) == (0x0E, 1, 2000)
+    assert [type(i).__name__ for i in third.events[0].program] == [
+        "JumpIf",
+        "RecallPreset",
+        "End",
+        "RecallPreset",
+        "End",
+    ]
+    assert [(i.number, i.mode, i.preset) for i in memory.indicators] == [
+        (1, 0x30, 1),
+        (2, 0xFF, None),
+    ]
+    (task,) = memory.tasks  # task 2 is empty and task 3 has no pointer
+    assert (task.number, task.name) == (1, None)
+    assert task.program[0] == SendPacket(
+        address=task.program[0].address, raw=PACKET, packet=PACKET
+    )
+    assert memory.notes == []
+
+
+def test_panel_without_sections() -> None:
+    memory = decode(MemoryBuilder().image())
+    assert isinstance(memory, Panel)
+    assert (memory.name, memory.buttons, memory.channels, memory.tasks) == (
+        None,
+        [],
+        [],
+        [],
+    )
+
+
+def test_broken_sections_become_notes() -> None:
+    builder = MemoryBuilder()
+    builder.section(0x90, DATA, b"", slot=2, size=0x40)  # no channel list header
+    builder.container(3, 0x2150, [0xFFF0], size=0x20)  # button sub-section off the end
+    builder.container(4, 0x3200, [0x3210], size=0x20)
+    builder.put(0x3210, b"\x01\x00\x38\x40\x00")  # 0x4000 indicators: past the end
+    builder.section(0x4400, DATA, b"", slot=11, size=0x20)
+    builder.put(0x4414, b"\xff\xf0")  # task table header near the end
+    builder.container(0, 0x3A00, [0xFFFE], size=0x20)  # text sub-section off the end
+    memory = decode(builder.image())
+    assert [note.split(":")[0] for note in memory.notes] == [
+        "text",
+        "channels",
+        "buttons",
+        "indicators",
+        "tasks",
+    ]
+
+
+def test_channel_records_must_fit() -> None:
+    builder = MemoryBuilder()
+    builder.channels([(5, 0)])
+    builder.put(0x90 + 0x12, b"\x00\x09")  # claims 9 records in room for 1
+    memory = decode(builder.image())
+    assert memory.channels == []
+    assert memory.notes[0].startswith("channels: 9 channel records")
+
+
+def test_text_skips_items_that_are_not_key_value() -> None:
+    builder = MemoryBuilder()
+    builder.section(0x3A20, DATA, b"D=Kitchen\x00junk\x00K=\xe9\x00\xff\xff")
+    builder.container(0, 0x3A00, [0x3A20], size=0x40)
+    memory = decode(builder.image())
+    assert memory.text == {"D": "Kitchen"}
+
+
+def sensor() -> MemoryBuilder:
+    builder = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000)
+    builder.channels([(26, 0), (26, 0)])
+    builder.section(0x0220, 0x02, b"\xfc\x7f\xff\xff\xff\x01\x2c", slot=4)
+    builder.section(0x0600, DATA, b"\xff" * 0x2F + b"\x02", slot=5)
+    return builder
+
+
+def test_sensor() -> None:
+    memory = decode(sensor().image())
+    assert isinstance(memory, Sensor)
+    assert memory.motion_area == 26
+    assert memory.motion_led is True
+    assert memory.no_motion_timeout_s == 300
+    assert memory.light_detector_bands == 2
+
+
+def test_sensor_led_off_and_missing_sections() -> None:
+    builder = sensor()
+    builder.put(0x0223, b"\xf8")
+    memory = decode(builder.image())
+    assert isinstance(memory, Sensor)
+    assert memory.motion_led is False
+    bare = decode(MemoryBuilder(device_code=0xB3, size=0x8000).image())
+    assert isinstance(bare, Sensor)
+    assert (bare.motion_area, bare.motion_led, bare.light_detector_bands) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_sensor_settings_out_of_range() -> None:
+    builder = MemoryBuilder(device_code=0xB3, size=0x8000)
+    builder.section(
+        0x7FFA, DATA, b"\x00\x00\x00", slot=4
+    )  # timeout would be past the end
+    memory = decode(builder.image())
+    assert memory.notes[0].startswith("sensor settings:")
+
+
+def test_relay_controller() -> None:
+    builder = MemoryBuilder(device_code=0x4C, model_id=949, size=0x8000)
+    builder.channels([(111, 1), (1, 3)] + [(1, n) for n in range(3, 13)] + [(1, 0)] * 5)
+    builder.text(0x2D00, {"D": "Relays 2", "A111": "Exhaust fan"})
+    memory = decode(builder.image())
+    assert isinstance(memory, RelayController)
+    assert len(memory.outputs) == 12
+    first, second = memory.outputs[:2]
+    assert (first.number, first.channel.area, first.channel.channel) == (1, 111, 1)
+    assert first.area_name == "Exhaust fan"
+    assert second.area_name is None
+
+
+def test_relay_controller_of_unknown_model() -> None:
+    builder = MemoryBuilder(device_code=0x4C, model_id=1, size=0x8000)
+    builder.channels([(5, 1)])
+    memory = decode(builder.image())
+    assert isinstance(memory, RelayController)
+    assert memory.outputs == []
+    assert memory.notes == ["outputs: unknown output count for model 1"]
+
+
+def test_gateway() -> None:
+    builder = MemoryBuilder(device_code=0xDC, model_id=837)
+    builder.text(
+        0x2370, {"CI": "Somewhere", "T1": "Bye"}, extra=[b"\x01\x00\x08secret"]
+    )
+    builder.section(
+        0x0710, DATA, b"", slot=2, size=0x20
+    )  # not a channel array on a PDEG
+    builder.tasks(19, 0x1600, [PACKET + PACKET + END])
+    memory = decode(builder.image())
+    assert isinstance(memory, Gateway)
+    assert memory.channels == []
+    (task,) = memory.tasks
+    assert (task.number, task.name, len(task.program)) == (1, "Bye", 3)
+    assert len(memory.other_text_sections) == 1
+
+
+def test_gateway_without_tasks() -> None:
+    memory = decode(MemoryBuilder(device_code=0xDC).image())
+    assert isinstance(memory, Gateway)
+    assert memory.tasks == []
+
+
+def test_unknown_device_code() -> None:
+    memory = decode(MemoryBuilder(device_code=0x64, model_id=1117).image())
+    assert isinstance(memory, Unsupported)
+    assert memory.notes == ["layout of device code 0x64 isn't known"]

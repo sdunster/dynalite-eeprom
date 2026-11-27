@@ -1,0 +1,177 @@
+"""Build synthetic memory images in the container format, for tests."""
+
+from __future__ import annotations
+
+from dynet_eeprom import Image
+
+DATA = 0x01
+LIST = 0x02
+CONTAINER = 0x80
+
+
+def literal(value: int, width: int) -> bytes:
+    return b"\x70" + value.to_bytes(width)
+
+
+def recall(channel: int, preset: int, fade_10ms: int, join: int = 0xFF) -> bytes:
+    return (
+        bytes((0x1D, join))
+        + literal(channel, 2)
+        + literal(preset, 2)
+        + literal(fade_10ms, 3)
+    )
+
+
+def ramp(channel: int, level: int, time_10ms: int, join: int = 0xFF) -> bytes:
+    return (
+        bytes((0x1F, join))
+        + literal(channel, 2)
+        + literal(level, 1)
+        + literal(time_10ms, 3)
+    )
+
+
+def stop(channel: int, join: int = 0xFF) -> bytes:
+    return bytes((0x21, join)) + literal(channel, 2)
+
+
+def jump_if(condition: bytes, target: int) -> bytes:
+    return b"\x30" + condition + b"\x60" + target.to_bytes(2)
+
+
+END = b"\x00"
+
+
+class MemoryBuilder:
+    """A blank memory image with a header, written to piece by piece."""
+
+    def __init__(
+        self,
+        *,
+        device_code: int = 0xFD,
+        box: int = 7,
+        model_id: int = 864,
+        firmware: tuple[int, int] = (0x03, 0x23),
+        pcb: tuple[int, int] = (2, 3),
+        size: int = 0x10000,
+    ) -> None:
+        self.data = bytearray(b"\xff" * size)
+        self.put(0, bytes((device_code,)) + box.to_bytes(2) + bytes(firmware))
+        self.put(5, model_id.to_bytes(2) + bytes((0, *pcb)))
+
+    def put(self, address: int, data: bytes) -> MemoryBuilder:
+        self.data[address : address + len(data)] = data
+        return self
+
+    def point(self, slot: int, address: int) -> MemoryBuilder:
+        return self.put(0x20 + 2 * slot, address.to_bytes(2))
+
+    def stamp(self, seconds: int) -> MemoryBuilder:
+        return self.put(0x1A, b"\x00" + seconds.to_bytes(4))
+
+    def section(
+        self,
+        address: int,
+        kind: int,
+        body: bytes,
+        *,
+        slot: int | None = None,
+        size: int | None = None,
+    ) -> MemoryBuilder:
+        """Write a section header and body; point `slot` at it if given."""
+        size = size if size is not None else 3 + len(body)
+        self.put(address, bytes((kind,)) + size.to_bytes(2) + body)
+        if slot is not None:
+            self.point(slot, address)
+        return self
+
+    def container(
+        self, slot: int, address: int, pointers: list[int], size: int
+    ) -> MemoryBuilder:
+        body = len(pointers).to_bytes(2) + b"".join(p.to_bytes(2) for p in pointers)
+        return self.section(address, CONTAINER, body, slot=slot, size=size)
+
+    def text(
+        self,
+        address: int,
+        strings: dict[str, str],
+        extra: list[bytes] = (),  # type: ignore[assignment]
+    ) -> MemoryBuilder:
+        """A text container in slot 0, strings first, then `extra` sub-sections."""
+        body = b"".join(f"{k}={v}".encode() + b"\x00" for k, v in strings.items())
+        subs = [address + 0x20]
+        self.section(address + 0x20, DATA, body)
+        cursor = address + 0x20 + 3 + len(body) + 0x10
+        for blob in extra:
+            subs.append(cursor)
+            self.put(cursor, blob)
+            cursor += len(blob) + 0x10
+        return self.container(0, address, subs, size=cursor - address)
+
+    def channels(
+        self, records: list[tuple[int, int]], address: int = 0x90
+    ) -> MemoryBuilder:
+        """The channel array in slot 2: list header at +0x10, records at +0x1C."""
+        first = address + 0x1C
+        size = first + 14 * len(records) - address
+        self.section(address, DATA, b"", slot=2, size=size)
+        self.put(address + 0x10, b"\x02\xff" + len(records).to_bytes(2))
+        for index, (area, channel) in enumerate(records):
+            record = b"\xff" * 4 + b"\xfd" + area.to_bytes(2) + channel.to_bytes(2)
+            self.put(first + 14 * index, record + b"\xff" * 3 + b"\x00\x00")
+        return self
+
+    def buttons(
+        self, address: int, programs: list[list[bytes | None]], flags: int = 0xFE
+    ) -> MemoryBuilder:
+        """Button container in slot 3; each button has up to 4 event programs."""
+        sub = address + 0x10
+        table = sub + 0x20
+        code = table + 9 * len(programs)
+        records = b""
+        for events in programs:
+            record = bytes((flags,))
+            for program in (*events, None, None, None, None)[:4]:
+                if program is None:
+                    record += b"\xff\xff"
+                    continue
+                record += code.to_bytes(2)
+                self.put(code, program)
+                code += len(program)
+            records += record
+        self.put(sub, b"\x02" + (code - sub).to_bytes(2))
+        self.put(sub + 0x10, b"\x01\xff" + len(programs).to_bytes(2))
+        self.put(table, records)
+        return self.container(3, address, [sub], size=code - address)
+
+    def indicators(self, address: int, records: list[bytes]) -> MemoryBuilder:
+        sub = address + 0x10
+        self.put(sub, b"\x01\x00\x38" + len(records).to_bytes(2) + b"\xfe\xff\xff")
+        self.put(sub + 8, b"".join(records))
+        return self.container(4, address, [sub], size=0x50)
+
+    def tasks(
+        self, slot: int, address: int, programs: list[bytes | None], count: int = 64
+    ) -> MemoryBuilder:
+        """A task list: pointers at +0x14 lead to a table of `count` tasks."""
+        header = address + 0x30
+        table = header + 0x10
+        code = table + 2 * count
+        pointers = b""
+        for index in range(count):
+            program = programs[index] if index < len(programs) else END
+            if program is None:
+                pointers += b"\xff\xff"
+                continue
+            pointers += code.to_bytes(2)
+            self.put(code, program)
+            code += len(program)
+        self.section(address, LIST, b"", slot=slot, size=code - address + 1)
+        self.put(address + 0x10, b"\x01\xff" + (address + 0x20).to_bytes(2))
+        self.put(address + 0x14, header.to_bytes(2))
+        self.put(header, b"\xff" + count.to_bytes(2))
+        self.put(table, pointers)
+        return self
+
+    def image(self) -> Image:
+        return Image(bytes(self.data))

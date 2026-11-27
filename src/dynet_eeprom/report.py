@@ -1,0 +1,196 @@
+"""Render decoded memory as text for people, or as JSON-ready data."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import datetime
+from typing import TYPE_CHECKING, Final
+
+from .devices import (
+    Channel,
+    DeviceMemory,
+    Gateway,
+    Panel,
+    RelayController,
+    Sensor,
+    Task,
+)
+from .program import (
+    End,
+    Instruction,
+    JumpIf,
+    RampToLevel,
+    RecallPreset,
+    RunLocalTask,
+    SendPacket,
+    StopFade,
+    Unknown,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+FULL_LEVEL: Final = 0xFE
+_PACKET_PRESET_OPCODES: Final = {0x00: 1, 0x01: 2, 0x02: 3, 0x03: 4, 0x0A: 5, 0x0B: 6}
+_PACKET_PRESET_OPCODES.update({0x0C: 7, 0x0D: 8})
+
+
+def _seconds(ms: int) -> str:
+    return f"{ms / 1000:g} s"
+
+
+def _target(channels: Sequence[Channel], number: int) -> str:
+    if 0 <= number < len(channels):
+        channel = channels[number]
+        what = "all channels" if channel.channel == 0 else f"channel {channel.channel}"
+        return f"area {channel.area} {what}"
+    return f"logical channel {number}"
+
+
+def _packet(packet: bytes) -> str:
+    """Describe the DyNet packets tasks send, where the form is plain."""
+    text = packet.hex(" ")
+    sync, area, data1, opcode, data2, bank, join = packet
+    if sync == 0x1C and opcode in _PACKET_PRESET_OPCODES:
+        preset = _PACKET_PRESET_OPCODES[opcode] + 8 * bank
+        fade = (data1 + (data2 << 8)) * 20
+        return (
+            f"{text}  (area {area}: preset {preset}, fade {_seconds(fade)}, "
+            f"join 0x{join:02x})"
+        )
+    return text
+
+
+def describe(  # noqa: PLR0911 - one return per kind of instruction
+    instruction: Instruction, channels: Sequence[Channel] = ()
+) -> str:
+    """Describe one instruction, resolving channel numbers through `channels`."""
+    match instruction:
+        case End():
+            return "end"
+        case RecallPreset(join=join, channel=channel, preset=preset, fade_ms=fade):
+            return (
+                f"recall preset {preset} on {_target(channels, channel)}, "
+                f"fade {_seconds(fade)}, join 0x{join:02x}"
+            )
+        case RampToLevel(join=join, channel=channel, level=level, time_ms=time):
+            percent = round(level * 100 / FULL_LEVEL)
+            return (
+                f"ramp {_target(channels, channel)} to {percent}% "
+                f"over {_seconds(time)}, join 0x{join:02x}"
+            )
+        case StopFade(join=join, channel=channel):
+            return f"stop fade on {_target(channels, channel)}, join 0x{join:02x}"
+        case JumpIf(condition=condition, target=target):
+            return f"if [{condition.hex(' ')}] goto 0x{target:04x}"
+        case RunLocalTask(task=task):
+            return f"run local task {task + 1}"
+        case SendPacket(packet=packet):
+            return f"send {_packet(packet)}"
+        case Unknown(raw=raw):
+            return f"unknown: {raw.hex(' ')}"
+    raise AssertionError(instruction)  # pragma: no cover
+
+
+def _program(
+    program: Sequence[Instruction], channels: Sequence[Channel], indent: str
+) -> list[str]:
+    return [f"{indent}0x{i.address:04x}  {describe(i, channels)}" for i in program]
+
+
+def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[str]:
+    lines = []
+    if tasks:
+        lines.append("tasks:")
+    for task in tasks:
+        name = f" ({task.name})" if task.name else ""
+        lines.append(f"  task {task.number}{name}")
+        lines.extend(_program(task.program, channels, "    "))
+    return lines
+
+
+def _panel(memory: Panel) -> list[str]:
+    lines = []
+    for button in memory.buttons:
+        label = f" ({button.label})" if button.label else ""
+        lines.append(f"button {button.number}{label}:")
+        if not button.events:
+            lines.append("  no programs")
+        for event in button.events:
+            lines.append(f"  on {event.name}:")
+            lines.extend(_program(event.program, memory.channels, "    "))
+    for indicator in memory.indicators:
+        preset = f", preset {indicator.preset}" if indicator.preset else ""
+        lines.append(
+            f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}"
+        )
+    return lines + _tasks(memory.tasks, memory.channels)
+
+
+def _sensor(memory: Sensor) -> list[str]:
+    led = {True: "on", False: "off", None: "unknown"}[memory.motion_led]
+    return [
+        f"motion area: {memory.motion_area}",
+        f"no-motion timeout: {memory.no_motion_timeout_s} s",
+        f"motion LED: {led}",
+        f"light detector bands: {memory.light_detector_bands}",
+    ]
+
+
+def _relay_controller(memory: RelayController) -> list[str]:
+    lines = []
+    for output in memory.outputs:
+        area_name = f" ({output.area_name})" if output.area_name else ""
+        target = _target(memory.channels, output.channel.index)
+        lines.append(f"output {output.number}: {target}{area_name}")
+    return lines
+
+
+def render(memory: DeviceMemory) -> str:
+    """Describe decoded memory for people."""
+    header = memory.header
+    name = f" {memory.name!r}" if memory.name else ""
+    stamp = (
+        memory.stamp.strftime("%Y-%m-%d %H:%M:%S UTC") if memory.stamp else "no stamp"
+    )
+    lines = [
+        (
+            f"device 0x{header.device_code:02x} box {header.box}{name}: "
+            f"model {header.model_id}, firmware {header.firmware}, "
+            f"PCB {header.pcb}, {memory.size // 1024} KiB read"
+        ),
+        f"programmed: {stamp}",
+    ]
+    match memory:
+        case Panel():
+            lines += _panel(memory)
+        case Sensor():
+            lines += _sensor(memory)
+        case RelayController():
+            lines += _relay_controller(memory)
+        case Gateway():
+            lines += _tasks(memory.tasks, memory.channels)
+    for address, size in memory.other_text_sections:
+        lines.append(f"text sub-section at 0x{address:04x}, {size} bytes: not shown")
+    lines.extend(f"note: {note}" for note in memory.notes)
+    return "\n".join(lines)
+
+
+def to_data(value: object) -> object:
+    """Turn decoded memory into JSON-ready data: bytes become hex strings."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        data: dict[str, object] = {"type": type(value).__name__}
+        for item in dataclasses.fields(value):
+            if item.name == "sections":
+                continue
+            data[item.name] = to_data(getattr(value, item.name))
+        return data
+    if isinstance(value, bytes):
+        return value.hex(" ")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): to_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_data(v) for v in value]
+    return value

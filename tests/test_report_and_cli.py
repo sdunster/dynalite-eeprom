@@ -1,0 +1,158 @@
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from dynet_eeprom import Channel, End, Unknown, decode, describe, render, to_data
+from dynet_eeprom.cli import EXIT_ERROR, EXIT_OK, main, run
+from dynet_eeprom.program import JumpIf, RampToLevel, RunLocalTask, SendPacket
+
+from .builder import MemoryBuilder
+from .test_devices import PACKET, panel, sensor
+
+
+def test_describe_resolves_channels() -> None:
+    channels = [Channel(index=0, area=5, channel=0, raw=b""), Channel(1, 27, 3, b"")]
+    ramp = RampToLevel(
+        address=0, raw=b"", join=0xFF, channel=1, level=0x19, time_ms=5000
+    )
+    assert describe(ramp, channels) == (
+        "ramp area 27 channel 3 to 10% over 5 s, join 0xff"
+    )
+    assert describe(ramp) == "ramp logical channel 1 to 10% over 5 s, join 0xff"
+    assert describe(End(address=0, raw=b"\x00")) == "end"
+    jump = JumpIf(address=0, raw=b"", condition=b"\x40\x1a", target=0x21CB)
+    assert describe(jump) == "if [40 1a] goto 0x21cb"
+    assert describe(Unknown(address=0, raw=b"\xab\xff")) == "unknown: ab ff"
+    assert describe(RunLocalTask(address=0, raw=b"", task=0)) == "run local task 1"
+
+
+def test_describe_packets() -> None:
+    preset_9 = bytes.fromhex("1c 05 64 00 00 01 ff")
+    assert describe(SendPacket(address=0, raw=b"", packet=preset_9)) == (
+        "send 1c 05 64 00 00 01 ff  (area 5: preset 9, fade 2 s, join 0xff)"
+    )
+    physical = bytes.fromhex("5c dc 5a 10 01 00 00")
+    assert describe(SendPacket(address=0, raw=b"", packet=physical)) == (
+        "send 5c dc 5a 10 01 00 00"
+    )
+    other_opcode = bytes.fromhex("1c 05 00 15 00 00 ff")
+    assert describe(SendPacket(address=0, raw=b"", packet=other_opcode)) == (
+        "send 1c 05 00 15 00 00 ff"
+    )
+
+
+def test_render_panel() -> None:
+    text = render(decode(panel().stamp(0x0392FFD5).image()))
+    lines = text.splitlines()
+    assert (
+        lines[0]
+        == "device 0xfd box 7 'Hall': model 864, firmware 3.23, PCB 2.3, 64 KiB read"
+    )
+    assert lines[1] == "programmed: 2026-11-26 01:03:17 UTC"
+    assert "button 1 (On):" in lines
+    assert (
+        "    0x219b  recall preset 1 on area 5 all channels, fade 2 s, join 0xff"
+        in lines
+    )
+    assert "  on hold:" in lines
+    assert "indicator 1: mode 0x30, preset 1" in lines
+    assert "indicator 2: mode 0xff" in lines
+    assert "  task 1" in lines
+    assert any(line.startswith("text sub-section at 0x") for line in lines)
+
+
+def test_render_button_without_programs() -> None:
+    builder = MemoryBuilder()
+    builder.buttons(0x2150, [[None]])
+    assert "  no programs" in render(decode(builder.image())).splitlines()
+
+
+def test_render_sensor_relay_gateway_and_notes() -> None:
+    text = render(decode(sensor().image()))
+    assert "programmed: no stamp" in text
+    assert "motion LED: on" in text
+    assert "no-motion timeout: 300 s" in text
+    bare = render(decode(MemoryBuilder(device_code=0xB3, size=0x8000).image()))
+    assert "motion LED: unknown" in bare
+
+    relay = MemoryBuilder(device_code=0x4C, model_id=949, size=0x8000)
+    relay.channels([(111, 1)] + [(1, 2)] * 11)
+    relay.text(0x2D00, {"A111": "Exhaust fan"})
+    lines = render(decode(relay.image())).splitlines()
+    assert "output 1: area 111 channel 1 (Exhaust fan)" in lines
+    assert "output 2: area 1 channel 2" in lines
+
+    gateway = MemoryBuilder(device_code=0xDC)
+    gateway.text(0x2370, {"T1": "Bye"})
+    gateway.tasks(19, 0x1600, [PACKET + b"\x00"])
+    assert "  task 1 (Bye)" in render(decode(gateway.image())).splitlines()
+
+    unknown = render(decode(MemoryBuilder(device_code=0x64).image()))
+    assert unknown.endswith("note: layout of device code 0x64 isn't known")
+
+
+def test_to_data() -> None:
+    data = to_data(decode(panel().stamp(1).image()))
+    assert isinstance(data, dict)
+    assert data["type"] == "Panel"
+    assert "sections" not in data
+    assert data["stamp"] == "2025-01-01T00:00:01+00:00"
+    header = data["header"]
+    assert isinstance(header, dict)
+    assert header["type"] == "Header"
+    json.dumps(data)  # everything is JSON-ready
+    assert to_data((b"\x01", 2)) == ["01", 2]
+
+
+@pytest.fixture
+def dumps(tmp_path: Path) -> tuple[Path, Path]:
+    first, second = tmp_path / "panel.bin", tmp_path / "sensor.bin"
+    first.write_bytes(panel().image().data)
+    second.write_bytes(sensor().image().data)
+    return first, second
+
+
+def test_cli_text(dumps: tuple[Path, Path]) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    assert run([str(dumps[0])], out, err) == EXIT_OK
+    assert out.getvalue().startswith("device 0xfd box 7 'Hall'")
+    out = io.StringIO()
+    assert run([str(p) for p in dumps], out, err) == EXIT_OK
+    assert out.getvalue().startswith(f"== {dumps[0]}\n")
+    assert err.getvalue() == ""
+
+
+def test_cli_json(dumps: tuple[Path, Path]) -> None:
+    out = io.StringIO()
+    assert run(["--json", str(dumps[1])], out, io.StringIO()) == EXIT_OK
+    (result,) = json.loads(out.getvalue())
+    assert result["file"] == str(dumps[1])
+    assert result["memory"]["type"] == "Sensor"
+
+
+def test_cli_errors(tmp_path: Path, dumps: tuple[Path, Path]) -> None:
+    short = tmp_path / "short.bin"
+    short.write_bytes(b"\xfd")
+    out, err = io.StringIO(), io.StringIO()
+    status = run([str(tmp_path / "missing.bin"), str(short), str(dumps[0])], out, err)
+    assert status == EXIT_ERROR
+    assert err.getvalue().count("dynet-eeprom: ") == 2
+    assert "device 0xfd box 7" in out.getvalue()
+
+
+def test_main(monkeypatch: pytest.MonkeyPatch, dumps: tuple[Path, Path]) -> None:
+    monkeypatch.setattr("sys.argv", ["dynet-eeprom", str(dumps[1])])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == EXIT_OK
+
+
+def test_undecoded_text_never_appears_in_output() -> None:
+    gateway = MemoryBuilder(device_code=0xDC)
+    gateway.text(0x2370, {"D": "Gateway"}, extra=[b"\x01\x00\x0csecret-key=="])
+    memory = decode(gateway.image())
+    assert "secret" not in render(memory)
+    assert "secret" not in json.dumps(to_data(memory))
+    assert memory.other_text_sections

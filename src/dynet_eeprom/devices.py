@@ -1,0 +1,400 @@
+"""Decode a device's memory into what it's configured to do.
+
+`decode` picks the layout from the device code in the header. Only the
+parts that have been matched against System Builder's configuration are
+decoded; everything else stays out of the result rather than being guessed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final
+
+from .container import (
+    Header,
+    Section,
+    container_pointers,
+    read_directory,
+    read_header,
+    read_stamp,
+    section_at,
+)
+from .image import NO_POINTER, DecodeError, Image
+from .program import Instruction, disassemble
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from datetime import datetime
+
+PANEL: Final = 0xFD
+SENSOR: Final = 0xB3
+RELAY_CONTROLLER: Final = 0x4C
+GATEWAY: Final = 0xDC
+
+TEXT_SLOT: Final = 0
+CHANNEL_SLOT: Final = 2
+BUTTON_SLOT: Final = 3
+INDICATOR_SLOT: Final = 4
+SENSOR_SETTINGS_SLOT: Final = 4
+LIGHT_DETECTOR_SLOT: Final = 5
+PANEL_TASK_SLOT: Final = 11
+GATEWAY_TASK_SLOT: Final = 19
+
+CHANNEL_RECORD: Final = 14
+BUTTON_RECORD: Final = 9
+INDICATOR_RECORD: Final = 8
+EVENT_NAMES: Final = ("press", "short press", "hold", "release")
+"""What each of a button's four program slots seems to run on. Inferred
+from the button types that use them, not confirmed."""
+OUTPUTS_BY_MODEL: Final = {949: 12}
+"""Output channels of relay controllers, by model ID (949 = DDRC1220FR)."""
+MOTION_LED_BIT: Final = 0x04
+
+
+@dataclass(frozen=True, slots=True)
+class Channel:
+    """One logical channel record: the area and channel something acts on."""
+
+    index: int
+    area: int
+    channel: int
+    """The logical channel in the area; 0 means all channels."""
+    raw: bytes
+    """All 14 bytes, most of them not decoded yet."""
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """A program a button runs on one event."""
+
+    name: str
+    address: int
+    program: list[Instruction]
+
+
+@dataclass(frozen=True, slots=True)
+class Button:
+    """One panel button."""
+
+    number: int
+    """Numbered from 1."""
+    label: str | None
+    flags: int
+    events: list[Event]
+
+
+@dataclass(frozen=True, slots=True)
+class Indicator:
+    """How a button's indicator behaves (not fully decoded)."""
+
+    number: int
+    mode: int
+    """Seen: 0x30 recall preset, 0x70 toggle, 0x3F custom, 0xFF task."""
+    preset: int | None
+    """The preset (from 1) the indicator follows, or None."""
+    raw: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """A task: a program of packets the device can run."""
+
+    number: int
+    """Numbered from 1."""
+    name: str | None
+    program: list[Instruction]
+
+
+@dataclass(frozen=True, slots=True)
+class Output:
+    """A relay controller output channel."""
+
+    number: int
+    """Numbered from 1."""
+    channel: Channel
+    area_name: str | None
+
+
+@dataclass(slots=True, kw_only=True)
+class DeviceMemory:
+    """What all decoded devices have in common."""
+
+    header: Header
+    stamp: datetime | None
+    """When System Builder last wrote the device, if recorded."""
+    size: int
+    text: dict[str, str] = field(default_factory=dict)
+    """The device's ``key=value`` strings (names and labels)."""
+    other_text_sections: list[tuple[int, int]] = field(default_factory=list)
+    """(address, size) of text sub-sections that aren't decoded. These can
+    hold credentials, so their contents are never included."""
+    sections: dict[int, Section] = field(default_factory=dict)
+    channels: list[Channel] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    """Parts that couldn't be decoded, and why."""
+
+    @property
+    def name(self) -> str | None:
+        """The device name System Builder stored, if any."""
+        return self.text.get("D") or None
+
+
+@dataclass(slots=True, kw_only=True)
+class Panel(DeviceMemory):
+    """An Antumbra panel."""
+
+    buttons: list[Button] = field(default_factory=list)
+    indicators: list[Indicator] = field(default_factory=list)
+    tasks: list[Task] = field(default_factory=list)
+
+
+@dataclass(slots=True, kw_only=True)
+class Sensor(DeviceMemory):
+    """A DUS360CR or DUS90CS sensor."""
+
+    motion_area: int | None = None
+    no_motion_timeout_s: int | None = None
+    motion_led: bool | None = None
+    light_detector_bands: int | None = None
+
+
+@dataclass(slots=True, kw_only=True)
+class RelayController(DeviceMemory):
+    """A relay load controller."""
+
+    outputs: list[Output] = field(default_factory=list)
+
+
+@dataclass(slots=True, kw_only=True)
+class Gateway(DeviceMemory):
+    """A PDEG Ethernet gateway."""
+
+    tasks: list[Task] = field(default_factory=list)
+
+
+@dataclass(slots=True, kw_only=True)
+class Unsupported(DeviceMemory):
+    """A device whose layout the decoder doesn't know; only the header."""
+
+
+def _read_text(image: Image, memory: DeviceMemory) -> None:
+    section = memory.sections.get(TEXT_SLOT)
+    if section is None:
+        return
+    pointers = container_pointers(image, section)
+    for index, pointer in enumerate(pointers):
+        if index > 0:
+            # Other sub-sections hold XML, keys and more; only note their size.
+            memory.other_text_sections.append((pointer, image.u16(pointer + 1)))
+            continue
+        sub = section_at(image, pointer)
+        body = image.read(sub.address + 3, sub.size - 3)
+        for item in body.split(b"\x00"):
+            text = item.rstrip(b"\xff")
+            if b"=" not in text or not text.isascii():
+                continue
+            key, _, value = text.decode("ascii").partition("=")
+            memory.text[key] = value
+
+
+def _read_channels(image: Image, section: Section) -> list[Channel]:
+    """Read the logical channel records (a list header at +0x10, records at +0x1C)."""
+    if image.u8(section.address + 0x10) != 0x02:
+        msg = f"no channel list in the section at 0x{section.address:04x}"
+        raise DecodeError(msg)
+    count = image.u16(section.address + 0x12)
+    first = section.address + 0x1C
+    if first + count * CHANNEL_RECORD > section.end:
+        msg = f"{count} channel records don't fit in 0x{section.address:04x}"
+        raise DecodeError(msg)
+    channels = []
+    for index in range(count):
+        raw = image.read(first + index * CHANNEL_RECORD, CHANNEL_RECORD)
+        channels.append(
+            Channel(
+                index=index,
+                area=int.from_bytes(raw[5:7]),
+                channel=int.from_bytes(raw[7:9]),
+                raw=raw,
+            )
+        )
+    return channels
+
+
+def _read_tasks(image: Image, section: Section, names: dict[str, str]) -> list[Task]:
+    """Read a task list: its header points to a table of 16-bit task pointers."""
+    table_header = image.u16(section.address + 0x14)
+    count = image.u16(table_header + 1)
+    table = table_header + 0x10
+    tasks = []
+    for index in range(count):
+        pointer = image.u16(table + 2 * index)
+        if pointer == NO_POINTER:
+            continue
+        program = disassemble(image, pointer, section.end)
+        if len(program) == 1 and not program[0].raw.strip(b"\x00"):
+            continue  # an empty task: just the end byte
+        number = index + 1
+        tasks.append(Task(number=number, name=names.get(f"T{number}"), program=program))
+    return tasks
+
+
+def _read_buttons(
+    image: Image, section: Section, labels: dict[str, str]
+) -> list[Button]:
+    sub = container_pointers(image, section)[0]
+    count = image.u16(sub + 0x12)
+    buttons = []
+    for index in range(count):
+        record = image.read(sub + 0x20 + index * BUTTON_RECORD, BUTTON_RECORD)
+        events = []
+        for slot, name in enumerate(EVENT_NAMES):
+            pointer = int.from_bytes(record[1 + 2 * slot : 3 + 2 * slot])
+            if pointer == NO_POINTER:
+                continue
+            events.append(
+                Event(
+                    name=name,
+                    address=pointer,
+                    program=disassemble(image, pointer, section.end),
+                )
+            )
+        number = index + 1
+        buttons.append(
+            Button(
+                number=number,
+                label=labels.get(f"SW{number}") or None,
+                flags=record[0],
+                events=events,
+            )
+        )
+    return buttons
+
+
+def _read_indicators(image: Image, section: Section) -> list[Indicator]:
+    sub = container_pointers(image, section)[0]
+    count = image.u16(sub + 3)
+    indicators = []
+    for index in range(count):
+        raw = image.read(sub + 8 + index * INDICATOR_RECORD, INDICATOR_RECORD)
+        indicators.append(
+            Indicator(
+                number=index + 1,
+                mode=raw[1],
+                preset=None if raw[6] == 0xFF else raw[6] + 1,
+                raw=raw,
+            )
+        )
+    return indicators
+
+
+def _attempt(memory: DeviceMemory, what: str, read: Callable[[], object]) -> None:
+    """Run `read`, noting a `DecodeError` instead of failing the whole device."""
+    try:
+        read()
+    except DecodeError as err:
+        memory.notes.append(f"{what}: {err}")
+
+
+def _decode_panel(image: Image, memory: Panel) -> None:
+    sections = memory.sections
+    if (section := sections.get(BUTTON_SLOT)) is not None:
+        _attempt(
+            memory,
+            "buttons",
+            lambda: memory.buttons.extend(_read_buttons(image, section, memory.text)),
+        )
+    if (indicators := sections.get(INDICATOR_SLOT)) is not None:
+        _attempt(
+            memory,
+            "indicators",
+            lambda: memory.indicators.extend(_read_indicators(image, indicators)),
+        )
+    if (tasks := sections.get(PANEL_TASK_SLOT)) is not None:
+        _attempt(
+            memory,
+            "tasks",
+            lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
+        )
+
+
+def _decode_sensor(image: Image, memory: Sensor) -> None:
+    if memory.channels:
+        memory.motion_area = memory.channels[0].area
+    if (settings := memory.sections.get(SENSOR_SETTINGS_SLOT)) is not None:
+        memory.motion_led = bool(image.u8(settings.address + 3) & MOTION_LED_BIT)
+        memory.no_motion_timeout_s = image.u16(settings.address + 8)
+    if (light := memory.sections.get(LIGHT_DETECTOR_SLOT)) is not None:
+        memory.light_detector_bands = image.u8(light.address + 0x32)
+
+
+def _decode_sensor_safely(image: Image, memory: Sensor) -> None:
+    _attempt(memory, "sensor settings", lambda: _decode_sensor(image, memory))
+
+
+def _decode_relay_controller(memory: RelayController) -> None:
+    count = OUTPUTS_BY_MODEL.get(memory.header.model_id)
+    if count is None:
+        memory.notes.append(
+            f"outputs: unknown output count for model {memory.header.model_id}"
+        )
+        return
+    for channel in memory.channels[:count]:
+        memory.outputs.append(
+            Output(
+                number=channel.index + 1,
+                channel=channel,
+                area_name=memory.text.get(f"A{channel.area}"),
+            )
+        )
+
+
+def _decode_gateway(image: Image, memory: Gateway) -> None:
+    if (tasks := memory.sections.get(GATEWAY_TASK_SLOT)) is not None:
+        _attempt(
+            memory,
+            "tasks",
+            lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
+        )
+
+
+_KINDS: Final[dict[int, type[DeviceMemory]]] = {
+    PANEL: Panel,
+    SENSOR: Sensor,
+    RELAY_CONTROLLER: RelayController,
+    GATEWAY: Gateway,
+}
+
+
+def decode(image: Image) -> DeviceMemory:
+    """Decode a device's memory. Raises `DecodeError` only for a bad header."""
+    header = read_header(image)
+    kind = _KINDS.get(header.device_code, Unsupported)
+    memory = kind(header=header, stamp=read_stamp(image), size=len(image))
+    if isinstance(memory, Unsupported):
+        memory.notes.append(
+            f"layout of device code 0x{header.device_code:02x} isn't known"
+        )
+        return memory
+    memory.sections = read_directory(image)
+    _attempt(memory, "text", lambda: _read_text(image, memory))
+    if (channels := memory.sections.get(CHANNEL_SLOT)) is not None and not isinstance(
+        memory, Gateway
+    ):
+        _attempt(
+            memory,
+            "channels",
+            lambda: memory.channels.extend(_read_channels(image, channels)),
+        )
+    match memory:
+        case Panel():
+            _decode_panel(image, memory)
+        case Sensor():
+            _decode_sensor_safely(image, memory)
+        case RelayController():
+            _decode_relay_controller(memory)
+        case Gateway():
+            _decode_gateway(image, memory)
+        case _:
+            raise AssertionError(memory)  # Unsupported returned earlier
+    return memory
