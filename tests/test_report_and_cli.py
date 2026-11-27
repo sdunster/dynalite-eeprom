@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from dynet_eeprom import Channel, End, Unknown, decode, describe, render, to_data
-from dynet_eeprom.cli import EXIT_ERROR, EXIT_OK, main, run
-from dynet_eeprom.program import JumpIf, RampToLevel, RunLocalTask, SendPacket
+from dynalite_eeprom import Channel, End, Unknown, decode, describe, render, to_data
+from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, main, run
+from dynalite_eeprom.program import JumpIf, RampToLevel, RunLocalTask, SendPacket
 
 from .builder import MemoryBuilder
 from .test_devices import PACKET, panel, sensor
@@ -138,12 +138,12 @@ def test_cli_errors(tmp_path: Path, dumps: tuple[Path, Path]) -> None:
     out, err = io.StringIO(), io.StringIO()
     status = run([str(tmp_path / "missing.bin"), str(short), str(dumps[0])], out, err)
     assert status == EXIT_ERROR
-    assert err.getvalue().count("dynet-eeprom: ") == 2
+    assert err.getvalue().count("dynalite-eeprom: ") == 2
     assert "device 0xfd box 7" in out.getvalue()
 
 
 def test_main(monkeypatch: pytest.MonkeyPatch, dumps: tuple[Path, Path]) -> None:
-    monkeypatch.setattr("sys.argv", ["dynet-eeprom", str(dumps[1])])
+    monkeypatch.setattr("sys.argv", ["dynalite-eeprom", str(dumps[1])])
     with pytest.raises(SystemExit) as exit_info:
         main()
     assert exit_info.value.code == EXIT_OK

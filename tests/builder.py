@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dynet_eeprom import Image
+from dynalite_eeprom import Image
 
 DATA = 0x01
 LIST = 0x02

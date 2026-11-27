@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from dynet_eeprom import DecodeError, Image
-from dynet_eeprom.container import (
+from dynalite_eeprom import DecodeError, Image
+from dynalite_eeprom.container import (
     CONTAINER,
     container_pointers,
     read_directory,

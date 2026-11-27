@@ -1,4 +1,4 @@
-from dynet_eeprom import (
+from dynalite_eeprom import (
     Gateway,
     Panel,
     RecallPreset,

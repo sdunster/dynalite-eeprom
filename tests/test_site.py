@@ -1,6 +1,6 @@
 """Check the decoder against a real site's dumps and System Builder's export.
 
-Skipped unless ``DYNET_EEPROM_SITE`` names a folder with ``*.bin`` dumps
+Skipped unless ``DYNALITE_EEPROM_SITE`` names a folder with ``*.bin`` dumps
 (named like ``fd-023-pantry.bin``: device code, box) and a System Builder
 device export, ``*Devices.xml``. Real dumps never go in this repository: they
 hold a site's names and, on gateways, credentials.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dynet_eeprom import (
+from dynalite_eeprom import (
     DeviceMemory,
     Gateway,
     Image,
@@ -25,8 +25,8 @@ from dynet_eeprom import (
     decode,
 )
 
-SITE = os.environ.get("DYNET_EEPROM_SITE")
-pytestmark = pytest.mark.skipif(not SITE, reason="DYNET_EEPROM_SITE isn't set")
+SITE = os.environ.get("DYNALITE_EEPROM_SITE")
+pytestmark = pytest.mark.skipif(not SITE, reason="DYNALITE_EEPROM_SITE isn't set")
 
 
 def _int(element: ET.Element, name: str) -> int:

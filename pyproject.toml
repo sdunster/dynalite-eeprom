@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "dynet-eeprom"
+name = "dynalite-eeprom"
 version = "0.1.0"
-description = "Decode memory dumps of Signify Dynalite DyNet devices: panel buttons, channels, sensors and tasks"
+description = "Unofficial decoder for the memory of Signify Dynalite DyNet devices: panel buttons, channels, sensors and tasks"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -26,11 +26,11 @@ classifiers = [
 ]
 
 [project.scripts]
-dynet-eeprom = "dynet_eeprom.cli:main"
+dynalite-eeprom = "dynalite_eeprom.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/sdunster/dynet-eeprom"
-Issues = "https://github.com/sdunster/dynet-eeprom/issues"
+Homepage = "https://github.com/sdunster/dynalite-eeprom"
+Issues = "https://github.com/sdunster/dynalite-eeprom/issues"
 
 [dependency-groups]
 dev = [
@@ -48,7 +48,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["dynet_eeprom"]
+source = ["dynalite_eeprom"]
 omit = ["*/__main__.py"]
 
 [tool.coverage.report]

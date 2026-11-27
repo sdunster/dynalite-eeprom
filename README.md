@@ -1,8 +1,10 @@
-# dynet-eeprom
+# dynalite-eeprom
 
 Decode memory dumps of Signify Dynalite DyNet devices: what each panel button
 does, which areas relay channels and sensors act on, button labels, device
 names, and tasks.
+
+An unofficial tool, not affiliated with or endorsed by Signify.
 
 It reads files only, and never talks to a bus. Make the dumps with
 [dynet-cli](https://github.com/sdunster/dynet-cli)'s `dynet dump -o`, which
@@ -18,7 +20,7 @@ never guessed.
 
 ```console
 $ dynet dump 0xfd:51 -o rumpus.bin
-$ dynet-eeprom rumpus.bin
+$ dynalite-eeprom rumpus.bin
 device 0xfd box 51 'Rumpus': model 864, firmware 3.23, PCB 2.3, 64 KiB read
 programmed: no stamp
 button 1 (Medium):
@@ -41,7 +43,7 @@ given at once.
 From Python:
 
 ```python
-from dynet_eeprom import Image, Panel, decode, describe
+from dynalite_eeprom import Image, Panel, decode, describe
 
 memory = decode(Image.from_file("rumpus.bin"))
 if isinstance(memory, Panel):
@@ -83,7 +85,7 @@ details, the evidence and what's still unknown.
 ## Credentials
 
 A PDEG's text section also holds XML and strings that look like keys or
-credentials. dynet-eeprom only decodes the first text sub-section, which
+credentials. dynalite-eeprom only decodes the first text sub-section, which
 holds the `key=value` strings. For the others it shows the address and size,
 never their contents. Treat the dump files themselves as sensitive.
 
@@ -97,11 +99,11 @@ uv run ruff check && uv run ruff format --check && uv run mypy
 
 The tests build synthetic memory images (`tests/builder.py`), so no real
 site's data is in the repository. To check against real dumps, point
-`DYNET_EEPROM_SITE` at a folder with the `*.bin` files (named like
+`DYNALITE_EEPROM_SITE` at a folder with the `*.bin` files (named like
 `fd-023-pantry.bin`) and System Builder's `*Devices.xml` export:
 
 ```sh
-DYNET_EEPROM_SITE=~/site uv run pytest tests/test_site.py
+DYNALITE_EEPROM_SITE=~/site uv run pytest tests/test_site.py
 ```
 
 ## Licence

@@ -1,4 +1,4 @@
-"""``dynet-eeprom FILE…``: describe dumps written by ``dynet dump -o``."""
+"""``dynalite-eeprom FILE…``: describe dumps written by ``dynet dump -o``."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ EXIT_ERROR = 1
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="dynet-eeprom",
+        prog="dynalite-eeprom",
         description="Decode memory dumps of Signify Dynalite DyNet devices "
         "(raw files from `dynet dump -o`). Reads files only; never touches "
         "the bus.",
@@ -39,7 +39,7 @@ def run(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
         try:
             memory = decode(Image.from_file(path))
         except (OSError, DecodeError) as error:
-            print(f"dynet-eeprom: {path}: {error}", file=err)
+            print(f"dynalite-eeprom: {path}: {error}", file=err)
             status = EXIT_ERROR
             continue
         if args.json:
@@ -54,5 +54,5 @@ def run(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
 
 
 def main() -> None:
-    """Entry point for the ``dynet-eeprom`` command."""
+    """Entry point for the ``dynalite-eeprom`` command."""
     sys.exit(run(sys.argv[1:], sys.stdout, sys.stderr))
