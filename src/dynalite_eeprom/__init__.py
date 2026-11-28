@@ -1,7 +1,9 @@
-"""Decode memory dumps of Signify Dynalite DyNet devices.
+"""Decode memory dumps of Signify Dynalite DyNet devices, and write edits back.
 
 Read a raw dump (``dynet dump -o``) with `Image.from_file`, then `decode` it.
-Only the memory layout is involved: nothing here talks to a bus.
+`encode` writes edited fields back into the image, and `changes` lists the
+bytes that differ. Only the memory layout is involved: nothing here talks to
+a bus.
 """
 
 from .container import Header, Section
@@ -24,6 +26,7 @@ from .devices import (
     Unsupported,
     decode,
 )
+from .encode import Change, EncodeError, changes, encode
 from .image import DecodeError, Image
 from .program import (
     Branch,
@@ -48,11 +51,13 @@ from .report import describe, render, to_data
 __all__ = [
     "Branch",
     "Button",
+    "Change",
     "Channel",
     "Copy",
     "DecodeError",
     "Delay",
     "DeviceMemory",
+    "EncodeError",
     "End",
     "Event",
     "Gateway",
@@ -81,9 +86,11 @@ __all__ = [
     "TaskControl",
     "Unknown",
     "Unsupported",
+    "changes",
     "decode",
     "describe",
     "disassemble",
+    "encode",
     "render",
     "to_data",
 ]

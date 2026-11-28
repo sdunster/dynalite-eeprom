@@ -22,7 +22,9 @@ from dynalite_eeprom import (
     RecallPreset,
     RelayController,
     Sensor,
+    changes,
     decode,
+    encode,
 )
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
@@ -126,3 +128,27 @@ def test_every_device_matches_the_export() -> None:
         checked[kind] = checked.get(kind, 0) + count
         assert not [n for n in memory.notes if "layout" not in n], (path, memory.notes)
     assert all(checked.values()), checked
+
+
+def test_every_dump_round_trips() -> None:
+    dumps, _ = _site()
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        assert encode(decode(image), image).data == image.data, path
+
+
+def test_motion_led_is_one_bit_on_every_sensor() -> None:
+    """As System Builder's LED-only write was: one byte, bit 2."""
+    dumps, _ = _site()
+    sensors = 0
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        memory = decode(image)
+        if not isinstance(memory, Sensor) or memory.motion_led is None:
+            continue
+        memory.motion_led = not memory.motion_led
+        (change,) = changes(image, encode(memory, image))
+        assert len(change.data) == 1, path
+        assert change.data[0] ^ image.data[change.address] == 0x04, path
+        sensors += 1
+    assert sensors

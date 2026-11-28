@@ -1,0 +1,245 @@
+"""Write decoded fields back into a device's memory.
+
+`encode` doesn't build memory from scratch: most bytes aren't decoded, so it
+patches the fields it knows into the image the memory was decoded from, and
+keeps every other byte as read. It then decodes the result and checks that it
+gives back exactly the memory it was asked to write, so an edit to a field it
+can't write (text, programs, channel records, ...) is refused, not dropped.
+
+`changes` lists the byte ranges that differ between two images, which is
+what a write to a device needs to send.
+
+Writable so far:
+
+- every device: the programming stamp;
+- sensors: the motion LED, the global no-motion timeout, the action delay,
+  the resend inhibit period, each preset's no-motion timeout, and the light
+  detector's settings and band limits (not the number of bands or their
+  actions).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields, is_dataclass
+from typing import TYPE_CHECKING, Final
+
+from .container import STAMP_ADDRESS, STAMP_EPOCH
+from .devices import (
+    CLOSED_LOOP_UNIT_MS,
+    LIGHT_DETECTOR_SLOT,
+    MOTION_LED_BIT,
+    SENSOR_SETTINGS_SLOT,
+    DeviceMemory,
+    LightDetector,
+    Sensor,
+    SensorPreset,
+    decode,
+)
+from .image import BLANK, NO_POINTER, Image
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+STAMP_BLANK: Final = bytes((BLANK,)) * 5
+
+
+class EncodeError(ValueError):
+    """A memory that can't be written back into the image."""
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """A run of bytes that differ between two images."""
+
+    address: int
+    data: bytes
+    """The new bytes."""
+
+    @property
+    def end(self) -> int:
+        """One past the last byte."""
+        return self.address + len(self.data)
+
+
+class _Patch:
+    """The image's bytes, written to with range-checked big-endian values."""
+
+    def __init__(self, image: Image) -> None:
+        self.data = bytearray(image.data)
+
+    def put(self, address: int, raw: bytes) -> None:
+        # Addresses come from decoding this image, so they're inside it.
+        self.data[address : address + len(raw)] = raw
+
+    def uint(self, address: int, value: int, width: int, what: str) -> None:
+        if not 0 <= value < 1 << (8 * width):
+            msg = f"{what}: {value} doesn't fit in {width} byte(s)"
+            raise EncodeError(msg)
+        self.put(address, value.to_bytes(width))
+
+    def bit(self, address: int, mask: int, value: bool) -> None:  # noqa: FBT001
+        byte = self.data[address]
+        self.data[address] = byte | mask if value else byte & ~mask
+
+
+def _put_stamp(patch: _Patch, stamp: datetime | None) -> None:
+    if stamp is None:
+        patch.put(STAMP_ADDRESS, STAMP_BLANK)
+        return
+    if stamp.tzinfo is None:
+        msg = "stamp: needs a time zone"
+        raise EncodeError(msg)
+    delta = stamp - STAMP_EPOCH
+    if delta.microseconds:
+        msg = "stamp: must be a whole second"
+        raise EncodeError(msg)
+    seconds = int(delta.total_seconds())
+    patch.put(STAMP_ADDRESS, b"\x00")
+    patch.uint(STAMP_ADDRESS + 1, seconds, 4, "stamp")
+
+
+def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:
+    settings = original.sections.get(SENSOR_SETTINGS_SLOT)
+    if settings is not None and original.motion_led is not None:
+        base = settings.address
+        if memory.motion_led is not None:
+            patch.bit(base + 3, MOTION_LED_BIT, memory.motion_led)
+        if memory.no_motion_timeout_s is not None:
+            patch.uint(base + 8, memory.no_motion_timeout_s, 2, "no-motion timeout")
+        if memory.action_delay_s is not None:
+            patch.uint(base + 0x18, memory.action_delay_s, 1, "action delay")
+        if memory.resend_inhibit_s is not None:
+            patch.uint(base + 0x19, memory.resend_inhibit_s, 1, "resend inhibit")
+        _put_sensor_presets(patch, base, memory.presets, original.presets)
+    light = original.sections.get(LIGHT_DETECTOR_SLOT)
+    if light is not None and memory.light is not None and original.light is not None:
+        _put_light_detector(patch, light.address, memory.light, original.light)
+
+
+def _put_sensor_presets(
+    patch: _Patch,
+    base: int,
+    presets: list[SensorPreset],
+    originals: list[SensorPreset],
+) -> None:
+    for index, (preset, original) in enumerate(zip(presets, originals, strict=False)):
+        if preset.timeout_s == original.timeout_s:
+            continue  # leave a disabled preset's blank bytes alone
+        timeout = NO_POINTER if preset.timeout_s is None else preset.timeout_s
+        if timeout == NO_POINTER and preset.timeout_s is not None:
+            msg = f"preset {index + 1} timeout: 0xFFFF means the global timeout"
+            raise EncodeError(msg)
+        patch.uint(base + 0x20 + 7 * index + 1, timeout, 2, "preset timeout")
+
+
+def _put_light_detector(
+    patch: _Patch, base: int, light: LightDetector, original: LightDetector
+) -> None:
+    closed = int.from_bytes(patch.data[base + 0x12 : base + 0x14])
+    open_loop = int.from_bytes(patch.data[base + 0x14 : base + 0x16])
+    patch.uint(base + 0x0A, light.reporting_min_s, 1, "reporting minimum")
+    patch.uint(base + 0x0B, light.reporting_max_s, 1, "reporting maximum")
+    patch.uint(base + 0x0C, light.reporting_delta_lux, 2, "reporting delta")
+    units, remainder = divmod(light.closed_loop_update_ms, CLOSED_LOOP_UNIT_MS)
+    if remainder:
+        msg = f"closed-loop update: must be a multiple of {CLOSED_LOOP_UNIT_MS} ms"
+        raise EncodeError(msg)
+    patch.uint(closed + 3, units, 1, "closed-loop update")
+    patch.uint(closed + 4, light.switch_off_delay_min, 1, "switch-off delay")
+    patch.uint(closed + 6, light.decrement_steps, 1, "decrement steps")
+    patch.uint(closed + 7, light.increment_steps, 1, "increment steps")
+    patch.bit(open_loop, 0x01, not light.open_loop_enabled)
+    patch.uint(open_loop + 3, light.open_loop_update_ms, 2, "open-loop update")
+    for index, band in enumerate(light.bands[: len(original.bands)]):
+        record = open_loop + 0x10 + 6 * index
+        patch.uint(record, band.low_lux, 2, f"band {band.number} low")
+        patch.uint(record + 4, band.high_lux, 2, f"band {band.number} high")
+
+
+def _same(wanted: object, got: object, original: object) -> bool:
+    """Return whether `got` (decoded from the result) matches `wanted`.
+
+    ``raw`` fields hold the bytes as read, so they're compared with
+    `original` instead: they're read-only, and editing one is refused.
+    """
+    if (
+        is_dataclass(wanted)
+        and not isinstance(wanted, type)
+        and type(got) is type(wanted)
+        and type(original) is type(wanted)
+    ):
+        for field in fields(wanted):
+            mine, theirs, before = (
+                getattr(item, field.name) for item in (wanted, got, original)
+            )
+            if field.name == "raw":
+                if mine != before:
+                    return False
+            elif not _same(mine, theirs, before):
+                return False
+        return True
+    if (
+        isinstance(wanted, list)
+        and isinstance(got, list)
+        and isinstance(original, list)
+        and len(wanted) == len(got) == len(original)
+    ):
+        return all(map(_same, wanted, got, original))
+    return wanted == got
+
+
+def _differences(
+    wanted: DeviceMemory, got: DeviceMemory, original: DeviceMemory
+) -> list[str]:
+    return [
+        field.name
+        for field in fields(wanted)
+        if not _same(
+            getattr(wanted, field.name),
+            getattr(got, field.name),
+            getattr(original, field.name),
+        )
+    ]
+
+
+def encode(memory: DeviceMemory, image: Image) -> Image:
+    """Return `image` with `memory`'s writable fields written into it.
+
+    `image` must be the memory `memory` was decoded from (edited with
+    `dataclasses.replace` or by assignment). Bytes the decoder doesn't
+    understand are kept as they are. Raises `EncodeError` if a value doesn't
+    fit, or if the result wouldn't decode back to `memory`, such as when a
+    field that can't be written yet was changed.
+    """
+    original = decode(image)
+    if type(memory) is not type(original) or memory.header != original.header:
+        msg = "the memory wasn't decoded from this image"
+        raise EncodeError(msg)
+    patch = _Patch(image)
+    if memory.stamp != original.stamp:
+        _put_stamp(patch, memory.stamp)
+    if isinstance(memory, Sensor) and isinstance(original, Sensor):
+        _put_sensor(patch, memory, original)
+    result = Image(bytes(patch.data))
+    if differences := _differences(memory, decode(result), original):
+        msg = f"can't write these fields: {', '.join(differences)}"
+        raise EncodeError(msg)
+    return result
+
+
+def changes(old: Image, new: Image) -> list[Change]:
+    """Return the runs of bytes in `new` that differ from `old`."""
+    if len(old) != len(new):
+        msg = f"the images differ in size ({len(old)} and {len(new)} bytes)"
+        raise EncodeError(msg)
+    runs: list[Change] = []
+    start: int | None = None
+    for address, (before, after) in enumerate(zip(old.data, new.data, strict=True)):
+        if before != after and start is None:
+            start = address
+        elif before == after and start is not None:
+            runs.append(Change(start, new.data[start:address]))
+            start = None
+    if start is not None:
+        runs.append(Change(start, new.data[start:]))
+    return runs

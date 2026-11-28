@@ -53,6 +53,35 @@ if isinstance(memory, Panel):
                 print(button.number, event.name, describe(instruction, memory.channels))
 ```
 
+## Editing
+
+`encode` writes edited fields back into the image they were decoded from,
+and `changes` lists the byte ranges that differ, which is all a write to the
+device needs to send:
+
+```python
+from dynalite_eeprom import Image, Sensor, changes, decode, encode
+
+image = Image.from_file("hall.bin")
+memory = decode(image)
+assert isinstance(memory, Sensor)
+memory.motion_led = False
+for change in changes(image, encode(memory, image)):
+    print(f"0x{change.address:04x}: {change.data.hex(' ')}")  # 0x0223: f8
+```
+
+Nothing is rebuilt from scratch: bytes the decoder doesn't understand stay
+as read. `encode` decodes its result and raises `EncodeError` unless that
+gives back exactly the edited memory, so an edit to a field it can't write
+yet is refused rather than lost. Writable so far: the programming stamp on
+every device, and on sensors the motion LED, the no-motion timeouts (global
+and per preset), the action delay, the resend inhibit period, and the light
+detector's settings and band limits. Unchanged memory encodes to the
+identical bytes for every device at the test site.
+
+This package doesn't write to devices. Check the result before sending it,
+and keep the dump it came from so the device can be restored.
+
 ## What it decodes
 
 | Device | Decoded |
