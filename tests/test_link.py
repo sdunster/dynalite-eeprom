@@ -144,11 +144,23 @@ def test_undecoded_bytes_cant_move() -> None:
 def test_fixed_addresses_cant_move() -> None:
     image = _image()
     programs = _programs(image)
-    programs[2] = ButtonPrograms(0xFE, {"press": ["INC", "BNE 0x21c7", "Null"]})
-    assert link_buttons(image, programs)  # it stays where it is
+    programs[2] = ButtonPrograms(0xFE, {"press": ["INC", "BNE 0x3000", "Null"]})
+    written = link_buttons(image, programs)  # a new program: its writer's call
+    programs = _programs(written)
+    assert programs[2].events["press"][1] == "BNE 0x3000"
     programs[0] = ButtonPrograms(0xFE, {"press": ["Null"]})
     with pytest.raises(LinkError, match=r"button 3 press: .* fixed address"):
-        link_buttons(image, programs)
+        link_buttons(written, programs)
+
+
+def test_new_position_dependent_programs_are_allowed() -> None:
+    image = _image()
+    programs = _programs(image)
+    programs[0] = ButtonPrograms(0xFE, {"press": ["Raw(ab 01 00)"]})
+    linked = link_buttons(image, programs)
+    memory = decode(linked)
+    assert isinstance(memory, Panel)
+    assert format_program(memory.buttons[0].events[0].program) == ["Raw(ab 01 00)"]
 
 
 def test_not_a_panel_or_no_button_section() -> None:
@@ -250,6 +262,11 @@ def test_moved_raw_task_is_refused() -> None:
     assert link_tasks(image, tasks).data == image.data
     with pytest.raises(LinkError, match=r"task 2: .* can't be moved"):
         link_tasks(image, {**tasks, 1: ["INC", "Null"]})
+
+
+def test_a_new_raw_task_is_allowed() -> None:
+    linked = link_tasks(_task_panel(), {2: ["Raw(ab ff 00)"]})
+    assert _tasks(linked) == {2: ["Raw(ab ff 00)"]}
 
 
 @pytest.mark.parametrize(

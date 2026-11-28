@@ -92,12 +92,27 @@ def _layout(image: Image, memory: Panel) -> _Layout:
     )
 
 
-def _old_addresses(memory: Panel) -> dict[tuple[int, str], int]:
+def _old_programs(memory: Panel) -> dict[tuple[int, str], tuple[int, bytes]]:
     return {
-        (button.number, event.name): event.address
+        (button.number, event.name): (
+            event.address,
+            b"".join(i.raw for i in event.program),
+        )
         for button in memory.buttons
         for event in button.events
     }
+
+
+def _moves(lines: Sequence[str], address: int, old: tuple[int, bytes] | None) -> bool:
+    """Whether `lines` is the old position-dependent program at a new address.
+
+    A program that branches to a fixed address or holds undecoded bytes only
+    works where it is. Moving the existing one would change what it does, so
+    that's refused; a new or changed program is the writer's own.
+    """
+    if old is None or old[0] == address or not position_dependent(lines):
+        return False
+    return assemble(lines, old[0]) == old[1]
 
 
 def _place_button(
@@ -105,7 +120,7 @@ def _place_button(
     button: ButtonPrograms,
     address: int,
     code: bytearray,
-    old: Mapping[tuple[int, str], int],
+    old: Mapping[tuple[int, str], tuple[int, bytes]],
 ) -> bytes:
     """Assemble one button's programs onto `code`; return its record."""
     if unknown := set(button.events) - set(EVENT_NAMES):
@@ -121,12 +136,12 @@ def _place_button(
             record += NO_POINTER.to_bytes(2)
             continue
         try:
-            fixed = position_dependent(lines)
             program = assemble(lines, address)
+            moved = _moves(lines, address, old.get((number, name)))
         except ProgramSyntaxError as error:
             msg = f"button {number} {name}: {error}"
             raise LinkError(msg) from error
-        if fixed and old.get((number, name)) != address:
+        if moved:
             msg = (
                 f"button {number} {name}: its program branches to a fixed address "
                 "or has undecoded bytes, so it can't be moved; use labels, or "
@@ -155,7 +170,7 @@ def link_buttons(image: Image, buttons: Sequence[ButtonPrograms]) -> Image:
     if len(buttons) != layout.count:
         msg = f"the panel has {layout.count} buttons, not {len(buttons)}"
         raise LinkError(msg)
-    old = _old_addresses(memory)
+    old = _old_programs(memory)
     records = bytearray()
     code = bytearray()
     for number, button in enumerate(buttons, 1):
@@ -225,16 +240,23 @@ def _task_layout(image: Image, memory: Panel) -> _TaskLayout:
     )
 
 
-def _old_tasks(image: Image, layout: _TaskLayout) -> tuple[bytes, list[int]]:
-    """Return the startup program's bytes and each task's address, as now."""
+def _old_tasks(
+    image: Image, layout: _TaskLayout
+) -> tuple[bytes, list[tuple[int, bytes]]]:
+    """Return the startup program's bytes and each task's address and bytes."""
     if layout.code is None:
         return b"\x00", []
     pointers = [
         image.u16(layout.table + LIST_HEADER + 2 * i) for i in range(layout.count)
     ]
-    later = [p for p in pointers if p > layout.code]
-    end = min(later, default=layout.section + image.u16(layout.section + 1))
-    return image.read(layout.code, end - layout.code), pointers
+    starts = sorted({layout.code, *pointers})
+    end = layout.section + image.u16(layout.section + 1)
+
+    def read(start: int) -> bytes:
+        later = [s for s in starts if s > start]
+        return image.read(start, (later[0] if later else end) - start)
+
+    return read(layout.code), [(p, read(p)) for p in pointers]
 
 
 def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
@@ -268,13 +290,14 @@ def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
     for number in range(1, count + 1):
         lines = tasks.get(number, EMPTY_PROGRAM)
         address = code_start + len(code)
+        previous = old[number - 1] if number <= len(old) else None
         try:
             program = assemble(lines, address)
+            moved = _moves(lines, address, previous)
         except ProgramSyntaxError as error:
             msg = f"task {number}: {error}"
             raise LinkError(msg) from error
-        previous = old[number - 1] if number <= len(old) else None
-        if position_dependent(lines) and address != previous:
+        if moved:
             msg = (
                 f"task {number}: its program branches to a fixed address or has "
                 "undecoded bytes, so it can't be moved"
