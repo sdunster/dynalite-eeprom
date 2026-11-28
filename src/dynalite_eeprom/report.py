@@ -26,6 +26,7 @@ from .program import (
     Jump,
     Op,
     Operand,
+    PresetToArea,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -141,6 +142,11 @@ def _describe_channel_op(
             return (
                 f"ramp {_target(channels, channel)} to {percent}% "
                 f"over {_seconds(time)}, join 0x{join:02x}"
+            )
+        case PresetToArea(join=join, area=area, preset=preset, fade_ms=fade):
+            return (
+                f"recall preset {preset} on area {area} (preset to area), "
+                f"fade {_seconds(fade)}, join 0x{join:02x}"
             )
         case StopFade(join=join, channel=channel):
             return f"stop fade on {_target(channels, channel)}, join 0x{join:02x}"

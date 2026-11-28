@@ -13,6 +13,10 @@ in System Builder compiled to exactly these bytes:
   CH, join JJ, fade in 10 ms units (button programs).
 - ``1f JJ 70 CH16 70 LV8 70 TIME24``: ramp channel CH to level LV.
 - ``21 JJ 70 CH16``: stop fading channel CH.
+- ``ab JJ 00 09 01 AREA16 ff PRESET16 FADE24``: System Builder's "Preset To
+  Area" button action: recall a preset on an area directly, fade in 10 ms
+  units. Confirmed by System Builder's Action Chain Editor and the packet
+  the panel sent (other forms of ``ab`` stay `Unknown`).
 - Accumulator instructions with an operand: ``30`` LDA, ``31`` STA,
   ``32`` ADD, ``33`` SUB, ``38`` CMP, ``40`` AND, ``41`` OR, ``43`` XOR;
   X register: ``70`` LDX, ``71`` STX, ``78`` CMPX. Confirmed.
@@ -136,6 +140,21 @@ class RampToLevel(Instruction):
     level: int
     """0-0xFE; 0xFE is 100 %."""
     time_ms: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PresetToArea(Instruction):
+    """Recall a preset on an area, not a logical channel (``ab``).
+
+    System Builder's "Preset To Area" button action (its export calls it
+    ``Dynet2RecallPreset``). The panel sends it as a DyNet preset packet.
+    """
+
+    join: int
+    area: int
+    preset: int
+    """Numbered from 1."""
+    fade_ms: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -314,6 +333,29 @@ def _ramp(reader: _Reader, _opcode: int) -> Instruction:
     )
 
 
+PRESET_TO_AREA: Final = 0xAB
+_PRESET_TO_AREA_LENGTH: Final = 9
+_PRESET_TO_AREA_KIND: Final = 0x01
+_ALL_CHANNELS: Final = 0xFF
+
+
+def _preset_to_area(reader: _Reader, _opcode: int) -> Instruction:
+    join = reader.byte()
+    length = int.from_bytes(reader.take(2))
+    body = reader.take(length) if length == _PRESET_TO_AREA_LENGTH else b""
+    if not body or body[0] != _PRESET_TO_AREA_KIND or body[3] != _ALL_CHANNELS:
+        msg = f"unknown form of 0xab at 0x{reader.start:04x}"
+        raise DecodeError(msg)
+    return PresetToArea(
+        address=reader.start,
+        raw=reader.raw(),
+        join=join,
+        area=int.from_bytes(body[1:3]),
+        preset=int.from_bytes(body[4:6]),
+        fade_ms=int.from_bytes(body[6:9]) * TIME_UNIT_MS,
+    )
+
+
 def _stop(reader: _Reader, _opcode: int) -> Instruction:
     join = reader.byte()
     channel = reader.literal(2)
@@ -392,6 +434,7 @@ _DECODERS: Final[dict[int, Callable[[_Reader, int], Instruction]]] = {
     0x1D: _recall,
     0x1F: _ramp,
     0x21: _stop,
+    PRESET_TO_AREA: _preset_to_area,
     COPY: _copy,
     LOGICAL_PACKET: _packet,
     PHYSICAL_PACKET: _packet,

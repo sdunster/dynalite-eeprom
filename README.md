@@ -105,7 +105,8 @@ tasks:
 The text is lossless: `dynalite_eeprom.syntax.assemble` turns it back into
 exactly the bytes it came from. Instructions that act on the panel's own
 logical channels have no text form in System Builder, so they're this
-package's own: `RecallPreset(LC=…)`, `RampToLevel`, `StopFade`, and port
+package's own: `RecallPreset(LC=…)`, `RampToLevel`, `StopFade`,
+`PresetToArea(A=…)` (System Builder's "Preset To Area" action), and port
 reads such as `LDA ^26[LC14]`. Bytes the disassembler doesn't know are kept
 as `Raw(…)`.
 

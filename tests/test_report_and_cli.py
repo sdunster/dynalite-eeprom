@@ -4,7 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from dynalite_eeprom import Channel, End, Unknown, decode, describe, render, to_data
+from dynalite_eeprom import (
+    Channel,
+    End,
+    PresetToArea,
+    Unknown,
+    decode,
+    describe,
+    render,
+    to_data,
+)
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, main, run
 from dynalite_eeprom.program import (
     Branch,
@@ -53,6 +62,10 @@ def test_describe_resolves_channels() -> None:
     )
     assert describe(Delay(address=0, raw=b"", ms=2500)) == "delay 2.5 s"
     assert describe(Unknown(address=0, raw=b"\xab\xff")) == "unknown: ab ff"
+    action = PresetToArea(address=0, raw=b"", join=0xFF, area=93, preset=1, fade_ms=0)
+    assert describe(action) == (
+        "recall preset 1 on area 93 (preset to area), fade 0 s, join 0xff"
+    )
     assert describe(RunLocalTask(address=0, raw=b"", task=0)) == "run local task 1"
 
 

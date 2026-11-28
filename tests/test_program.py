@@ -10,6 +10,7 @@ from dynalite_eeprom import (
     Jump,
     Op,
     Operand,
+    PresetToArea,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -125,12 +126,39 @@ def test_tasks_packets_and_local_tasks() -> None:
 
 def test_unknown_opcode_keeps_up_to_16_bytes() -> None:
     code = recall(1, 1, 0) + bytes.fromhex(
-        "ab ff 00 09 01 00 5d ff 00 01 00 00 00 00 ff ff 01 02"
+        "ee ff 00 09 01 00 5d ff 00 01 00 00 00 00 ff ff 01 02"
     )
     program = run(code)
     unknown = program[-1]
     assert isinstance(unknown, Unknown)
     assert unknown.raw == code[12:28]
+
+
+def test_preset_to_area() -> None:
+    # The rumpus TV button's long press, which System Builder shows as
+    # "Preset To Area" (area 93, preset 1, no fade).
+    code = bytes.fromhex("ab ff 00 09 01 00 5d ff 00 01 00 00 00") + END
+    action, end = run(code)
+    assert action == PresetToArea(
+        address=action.address, raw=code[:13], join=0xFF, area=93, preset=1, fade_ms=0
+    )
+    assert isinstance(end, End)
+    (fade,) = run(bytes.fromhex("ab 01 00 09 01 01 05 ff 00 03 00 00 64"))
+    assert isinstance(fade, PresetToArea)
+    assert (fade.join, fade.area, fade.preset, fade.fade_ms) == (1, 261, 3, 1000)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "ab ff 00 08 01 00 5d ff 00 01 00 00",  # another length
+        "ab ff 00 09 02 00 5d ff 00 01 00 00 00",  # another kind
+        "ab ff 00 09 01 00 5d 01 00 01 00 00 00",  # one channel, not all
+    ],
+)
+def test_other_forms_of_ab_are_unknown(code: str) -> None:
+    (unknown,) = run(bytes.fromhex(code))
+    assert isinstance(unknown, Unknown)
 
 
 def test_missing_literal_marker_is_unknown() -> None:

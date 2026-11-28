@@ -30,6 +30,9 @@
   the programs out as System Builder does and rewrites pointers and sizes;
   every panel at the test site relinks to identical bytes. Programs that
   branch to fixed addresses or hold undecoded bytes aren't moved.
+- Decodes `ab`, System Builder's "Preset To Area" button action, as
+  `PresetToArea(A=…, P=…, F=…)` (confirmed on hardware and in System
+  Builder's Action Chain Editor). The rumpus TV button now decodes fully.
 - A button program's undecoded bytes now stop where the next program
   starts, rather than always showing 16 bytes.
 - Panel tasks are writable in the YAML configuration (`link_tasks`). Every

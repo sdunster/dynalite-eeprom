@@ -22,6 +22,8 @@ package's own (``LC`` is the logical channel record, from 0):
 - ``RampToLevel(LC=14, L=100%, T=5)``: ramp to a level over T seconds.
   The level is a percentage where that's exact, otherwise raw (``L=0x19``).
 - ``StopFade(LC=14)``.
+- ``PresetToArea(A=93, P=1, F=0)``: System Builder's "Preset To Area" action,
+  which names the area itself (fade in 10 ms steps).
 - ``LDA ^26[LC15]`` reads port 26 of logical channel 15 (System Builder's
   port numbering; 26 is the target output level).
 - ``RunLocalTask(1)`` runs the device's task 1.
@@ -60,6 +62,7 @@ from .program import (
     Jump,
     Op,
     Operand,
+    PresetToArea,
     RampToLevel,
     RecallPreset,
     RunLocalTask,
@@ -85,6 +88,7 @@ LOCAL_TASK: Final = 0x16
 RECALL: Final = 0x1D
 RAMP: Final = 0x1F
 STOP: Final = 0x21
+PRESET_TO_AREA: Final = 0xAB
 DELAY: Final = 0x04
 END: Final = 0x00
 
@@ -163,6 +167,10 @@ def _format_channel_op(
             )
         case StopFade(join=join, channel=lc):
             text = f"StopFade(LC={lc}{_join(join)})"
+        case PresetToArea(join=join, area=area, preset=preset, fade_ms=fade):
+            return (
+                f"PresetToArea(A={area}, P={preset}, F={_seconds(fade)}{_join(join)})"
+            )
         case _:
             return None
     return text + _area_comment(channels, lc)
@@ -358,6 +366,18 @@ def _stop_call(args: str) -> bytes:
     return bytes((STOP,)) + _join_byte(a) + _channel(a)
 
 
+def _preset_to_area_call(args: str) -> bytes:
+    a = _keywords(args, {"A", "P", "F"}, {"J"})
+    body = (
+        b"\x01"
+        + _fits(_int(a["A"], "A"), 2, "A")
+        + b"\xff"
+        + _fits(_int(a["P"], "P"), 2, "P")
+        + _fits(_units(a["F"], TIME_UNIT_MS, "F"), 3, "F")
+    )
+    return bytes((PRESET_TO_AREA,)) + _join_byte(a) + len(body).to_bytes(2) + body
+
+
 def _preset_call(args: str) -> bytes:
     return _preset(_keywords(args, {"A", "P", "F"}, {"J"}))
 
@@ -402,6 +422,7 @@ _CALLS: Final[dict[str, Callable[[str], bytes]]] = {
     "RecallPreset": _recall_call,
     "RampToLevel": _ramp_call,
     "StopFade": _stop_call,
+    "PresetToArea": _preset_to_area_call,
     "Preset": _preset_call,
     "DyNet": _dynet_call,
     "Delay": _delay_call,

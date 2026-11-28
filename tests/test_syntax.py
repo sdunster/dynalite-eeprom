@@ -104,6 +104,17 @@ def test_labels_jumps_and_unknown_bytes() -> None:
     ]
 
 
+def test_preset_to_area() -> None:
+    code = bytes.fromhex(
+        "ab ff 00 09 01 00 5d ff 00 01 00 00 00 ab 01 00 09 01 00 05 ff 00 03 00 00 64"
+    )
+    assert _program(code + END) == [
+        "PresetToArea(A=93, P=1, F=0)",
+        "PresetToArea(A=5, P=3, F=1, J=0x01)",
+        "Null",
+    ]
+
+
 def test_port_comment_without_a_channel_record() -> None:
     assert _program(lda_port(0x1A, 7) + END) == ["LDA ^26[LC7]", "Null"]
 
@@ -154,6 +165,8 @@ def test_assembler_details() -> None:
         ("DyNet(0x1c, 1, 2)", "seven bytes"),
         ("DyNet(0x2c, 1, 2, 3, 4, 5, 6)", "seven bytes"),
         ("Raw(zz)", "expected hex bytes"),
+        ("PresetToArea(A=70000, P=1, F=0)", "A: 70000 doesn't fit in 2 byte"),
+        ("PresetToArea(A=1, P=1)", "missing argument"),
         ("StartTask(17)", "outside 1-16"),
         ("RunLocalTask(0)", "RunLocalTask: -1 doesn't fit"),
         ("Jump(0x10000)", "address: 65536 doesn't fit"),
