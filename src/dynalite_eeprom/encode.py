@@ -13,6 +13,7 @@ Writable so far:
 
 - every device: the programming stamp;
 - relay controllers and panels: channel records' area and logical channel;
+  on panels, also their off preset;
 - panels: each button indicator's mode, option byte and preset;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
@@ -110,6 +111,8 @@ CHANNEL_RECORDS_OFFSET: Final = 0x1C
 """Where the channel records start in the channel section."""
 CHANNEL_AREA_OFFSET: Final = 5
 """Area, then logical channel, both 16-bit, from this byte of a record."""
+CHANNEL_OFF_PRESET_OFFSET: Final = 13
+"""A panel record's off preset (0 for none)."""
 
 
 def _put_channels(
@@ -120,19 +123,31 @@ def _put_channels(
     """Write changed channel records' area and logical channel.
 
     Relay controllers' records are their outputs; panels' are what buttons
-    act on. Only those four bytes of a record are written; the rest (such as
-    a relay's "duplicate" flag, or a panel's state byte) stay as read.
+    act on. Only those four bytes of a record, and a panel record's off
+    preset, are written; the rest (such as a relay's "duplicate" flag, or a
+    panel's state byte) stay as read.
     """
     section = original.sections.get(CHANNEL_SLOT)
     if section is None:
         return  # no records to write (a changed one fails verification)
     first = section.address + CHANNEL_RECORDS_OFFSET
     for channel, before in zip(memory.channels, original.channels, strict=False):
-        if (channel.area, channel.channel) == (before.area, before.channel):
-            continue
-        at = first + CHANNEL_RECORD * before.index + CHANNEL_AREA_OFFSET
-        patch.uint(at, channel.area, 2, f"channel {before.index} area")
-        patch.uint(at + 2, channel.channel, 2, f"channel {before.index} channel")
+        record = first + CHANNEL_RECORD * before.index
+        what = f"channel {before.index}"
+        if (channel.area, channel.channel) != (before.area, before.channel):
+            patch.uint(record + CHANNEL_AREA_OFFSET, channel.area, 2, f"{what} area")
+            patch.uint(
+                record + CHANNEL_AREA_OFFSET + 2, channel.channel, 2, f"{what} channel"
+            )
+        if channel.off_preset != before.off_preset:
+            if not isinstance(memory, Panel):
+                msg = f"{what}: only a panel's records have an off preset"
+                raise EncodeError(msg)
+            value = 0 if channel.off_preset is None else channel.off_preset
+            if not 1 <= value < BLANK and channel.off_preset is not None:
+                msg = f"{what} off preset: {value} isn't from 1 to {BLANK - 1}"
+                raise EncodeError(msg)
+            patch.put(record + CHANNEL_OFF_PRESET_OFFSET, bytes((value,)))
 
 
 def _put_indicators(

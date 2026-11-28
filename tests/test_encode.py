@@ -272,3 +272,34 @@ def test_unsupported_device_round_trips() -> None:
     assert encode(memory, image).data == image.data
     memory.stamp = None
     assert changes(image, encode(memory, image)) == [Change(0x1A, b"\xff" * 5)]
+
+
+def test_panel_channel_off_preset() -> None:
+    image = panel().image()
+    memory = decode(image)
+    assert memory.channels[14].off_preset is None
+    memory.channels[14] = replace(memory.channels[14], off_preset=4)
+    result = encode(memory, image)
+    assert changes(image, result) == [Change(0x90 + 0x1C + 14 * 14 + 13, b"\x04")]
+    assert decode(result).channels[14].off_preset == 4
+    back = decode(result)
+    back.channels[14] = replace(back.channels[14], off_preset=None)
+    assert encode(back, result).data == image.data
+
+
+@pytest.mark.parametrize("off", [0, 255])
+def test_panel_channel_off_preset_out_of_range(off: int) -> None:
+    image = panel().image()
+    memory = decode(image)
+    memory.channels[14] = replace(memory.channels[14], off_preset=off)
+    with pytest.raises(EncodeError, match=f"channel 14 off preset: {off} isn't"):
+        encode(memory, image)
+
+
+def test_relay_records_have_no_off_preset() -> None:
+    builder = MemoryBuilder(device_code=0x4C, model_id=949, size=0x8000)
+    image = builder.channels([(1, n) for n in range(1, 13)]).image()
+    memory = decode(image)
+    memory.channels[0] = replace(memory.channels[0], off_preset=4)
+    with pytest.raises(EncodeError, match="only a panel's records have an off"):
+        encode(memory, image)

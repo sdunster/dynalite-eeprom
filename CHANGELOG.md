@@ -7,6 +7,11 @@
   gives that function (before, an indicator kept following the old preset).
   `panel.indicators` `mode` and `preset` are writable too. `Indicator` has a
   new `option` field (byte 5), which `encode` can write.
+- A button made a toggle or one-touch ramp now works: its two channel
+  records get its off preset (byte 13), which the panel needs to know when
+  the area is off. Without it, every press sent the off preset. Other
+  functions get none. `Channel` has a new `off_preset` field, which
+  `encode` writes on panels.
 
 - Panel buttons can be pointed at another area: change the `area` (and
   `channel`) in a button's `function`, or at the button's level for a

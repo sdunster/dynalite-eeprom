@@ -65,6 +65,10 @@ class Channel:
     """The logical channel in the area; 0 means all channels."""
     raw: bytes
     """All 14 bytes, most of them not decoded yet."""
+    off_preset: int | None = None
+    """Byte 13 on a panel: the preset (from 1) that turns a toggle or ramp
+    button's area off, so the panel knows its level is then zero. None
+    (0x00) for other buttons; relay controllers and sensors have 0xFF."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +352,7 @@ def _read_channels(image: Image, section: Section) -> list[Channel]:
                 area=int.from_bytes(raw[5:7]),
                 channel=int.from_bytes(raw[7:9]),
                 raw=raw,
+                off_preset=None if raw[13] in {0, BLANK} else raw[13],
             )
         )
     return channels

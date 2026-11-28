@@ -157,7 +157,10 @@ System Builder gives that function: the mode (0x30 recall preset, 0x70
 toggle, 0x4f one-touch ramp, 0xff task) and the preset it follows (the
 preset, or the off preset for a toggle or ramp). Every function button at
 the test site matches, apart from an option byte on two toggles. A button
-given `events` keeps its indicator. An indicator's `mode` and `preset` can
+given `events` keeps its indicator. A toggle or ramp also gets its off
+preset in both of its channel records (byte 13), as System Builder writes
+it: the panel uses it to know the area is off, and without it a toggle
+only ever sends the off preset. An indicator's `mode` and `preset` can
 also be edited in `panel.indicators`, and an edit there wins.
 
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)

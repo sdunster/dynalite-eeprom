@@ -27,7 +27,13 @@ from dynalite_eeprom import (
     decode,
     encode,
 )
-from dynalite_eeprom.config import INDICATOR_DEFAULTS, compile_config, export, load
+from dynalite_eeprom.config import (
+    INDICATOR_DEFAULTS,
+    OFF_PRESET_FUNCTIONS,
+    compile_config,
+    export,
+    load,
+)
 from dynalite_eeprom.devices import button_records
 from dynalite_eeprom.functions import expand, recognise
 from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_text
@@ -325,6 +331,8 @@ def test_indicators_follow_the_button_functions() -> None:
         memory = decode(Image.from_file(path))
         if not isinstance(memory, Panel):
             continue
+        records = button_records(memory)
+        assert records is not None, path
         for button, indicator in zip(memory.buttons, memory.indicators, strict=True):
             settings = recognise(button, memory.channels)
             if settings is None:
@@ -333,6 +341,10 @@ def test_indicators_follow_the_button_functions() -> None:
             preset = None if key is None else settings[key]
             assert indicator.preset == preset, (path, button.number)
             assert indicator.raw[6] == indicator.raw[7], (path, button.number)
+            first, mirror = (memory.channels[r] for r in records[button.number])
+            if settings["name"] in OFF_PRESET_FUNCTIONS:
+                assert first.off_preset == settings["off_preset"], path
+                assert mirror.off_preset in {settings["off_preset"], 4}, path
             if (indicator.mode, indicator.option) != (mode, option):
                 different.append((path.name[:6], button.number, indicator.raw.hex()))
             checked += 1

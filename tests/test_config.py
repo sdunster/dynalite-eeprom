@@ -695,12 +695,22 @@ def _indicator_bytes(image: Image, number: int) -> str:
     return image.data[start : start + 8].hex(" ")
 
 
+def _off_presets(image: Image, number: int) -> tuple[int, int]:
+    """Byte 13 of button `number`'s two channel records."""
+    first = 0x90 + 0x1C + 13
+    return (
+        image.data[first + 14 * (13 + number)],
+        image.data[first + 14 * (109 + number)],
+    )
+
+
 @pytest.mark.parametrize(
-    ("function", "record"),
+    ("function", "record", "off"),
     [
         (
             {"name": "TogglePreset", "on_preset": 2, "off_preset": 4, "fade": 0},
             "7f 70 11 00 fe ff 03 03",
+            4,
         ),
         (
             {
@@ -713,11 +723,14 @@ def _indicator_bytes(image: Image, number: int) -> str:
                 "max_level": "100%",
             },
             "7f 4f 11 00 fe 00 04 04",
+            5,
         ),
-        ({"name": "LocalTaskControl", "task": 1}, "7f ff 11 00 fe ff ff ff"),
+        ({"name": "LocalTaskControl", "task": 1}, "7f ff 11 00 fe ff ff ff", 0),
     ],
 )
-def test_indicator_follows_a_new_function(function: Data, record: str) -> None:
+def test_indicator_follows_a_new_function(
+    function: Data, record: str, off: int
+) -> None:
     image = _indicator_panel().image()
     data = _document(image)
     if function["name"] != "LocalTaskControl":
@@ -726,6 +739,43 @@ def test_indicator_follows_a_new_function(function: Data, record: str) -> None:
     result = compile_config(data, image)
     assert _indicator_bytes(result, 1) == record
     assert _indicator_bytes(result, 2) == _indicator_bytes(image, 2)
+    assert _off_presets(result, 1) == (off, off)
+    assert _off_presets(result, 2) == (0, 0)
+
+
+def test_a_toggle_made_a_recall_loses_its_off_preset() -> None:
+    builder = _indicator_panel()
+    for record in (16, 112):
+        builder.put(0x90 + 0x1C + 14 * record + 13, b"\x04")
+    builder.put(INDICATORS + 16, bytes.fromhex("7f 70 11 00 fe ff 03 03"))
+    image = builder.image()
+    data = _document(image)
+    _buttons(data)[2].pop("events")
+    _buttons(data)[2]["function"] = {
+        "name": "RecallUserPreset",
+        "area": 144,
+        "preset": 2,
+        "fade": 0,
+        "lc": 16,
+    }
+    del _buttons(data)[2]["area"]
+    result = compile_config(data, image)
+    assert _off_presets(result, 3) == (0, 0)
+    assert _indicator_bytes(result, 3) == "7f 30 11 00 fe ff 01 01"
+
+
+def test_a_toggle_needs_the_usual_record_layout() -> None:
+    image, data = _panel_document()
+    _buttons(data)[0]["function"] = {
+        "name": "TogglePreset",
+        "area": 5,
+        "on_preset": 1,
+        "off_preset": 4,
+        "fade": 0,
+        "lc": 14,
+    }
+    with pytest.raises(ConfigError, match="can't make this button a TogglePreset"):
+        compile_config(data, image)
 
 
 def test_indicator_kept_when_the_function_keeps_its_preset() -> None:
@@ -794,3 +844,14 @@ def test_bad_indicator_edits(
     edit(data["panel"]["indicators"])  # type: ignore[index]
     with pytest.raises(ConfigError, match=message):
         compile_config(data, image)
+
+
+def test_a_button_without_an_indicator_can_change_function() -> None:
+    image, data = _panel_document()
+    third = _buttons(data)[2]
+    third.pop("events", None)
+    third.pop("area", None)
+    third["function"] = {"name": "LocalTaskControl", "task": 1}
+    exported = to_config(decode(compile_config(data, image)))["panel"]
+    assert exported["buttons"][2]["function"] == {"name": "LocalTaskControl", "task": 1}  # type: ignore[index]
+    assert exported["indicators"] == data["panel"]["indicators"]  # type: ignore[index]

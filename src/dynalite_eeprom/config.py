@@ -71,7 +71,8 @@ Writable now: the device name, `text`, relay outputs' area and channel,
 panel buttons (label, flags, and a
 `function` or `events` programs), panel indicators (mode and preset; a
 button whose function changes gets the indicator System Builder gives that
-function, unless its indicator is edited too), panel tasks (number, name and program;
+function, unless its indicator is edited too, and a toggle or ramp gets
+its off preset in its channel records), panel tasks (number, name and program;
 listeners stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each preset's timeout_s, and the light settings and band limits. Everything
@@ -97,6 +98,11 @@ INDICATOR_DEFAULTS: Final[dict[str, tuple[int, int, str | None]]] = {
 option byte, and the function setting that holds the preset it follows (none
 for a task). Every such button at the test site matches, except two toggles
 whose option byte is 0x00."""
+
+
+OFF_PRESET_FUNCTIONS: Final = frozenset({"TogglePreset", "OneTouchRampOnly"})
+"""Functions whose channel records hold their off preset (byte 13): every
+toggle and ramp at the test site, confirmed on hardware 2026-11-29."""
 
 
 class ConfigError(ValueError):
@@ -600,11 +606,16 @@ def _follows(settings: Data) -> tuple[object, object] | None:
     return name, None if key is None else settings.get(key)
 
 
-def _indicators_for_functions(memory: Panel, buttons: list[object]) -> None:
-    """Give each button whose function changed System Builder's indicator."""
-    for index, button in enumerate(buttons):
-        if not (index < len(memory.indicators) and index < len(memory.buttons)):
-            break
+def _follow_functions(memory: Panel, buttons: list[object]) -> None:
+    """Set up each button whose function changed as System Builder does.
+
+    Its indicator gets the mode and preset System Builder gives the function,
+    and both of its channel records get the off preset of a toggle or ramp
+    (none for other functions): the panel uses that to know when the area is
+    off, which the toggle reads.
+    """
+    records = button_records(memory) or {}
+    for index, button in enumerate(buttons[: len(memory.buttons)]):
         function = button.get("function") if isinstance(button, dict) else None
         if not isinstance(function, dict) or (wanted := _follows(function)) is None:
             continue
@@ -612,12 +623,24 @@ def _indicators_for_functions(memory: Panel, buttons: list[object]) -> None:
         if before is not None and _follows(before) == wanted:
             continue
         name, preset = wanted
-        mode, option, _ = INDICATOR_DEFAULTS[str(name)]
         if preset is not None and not isinstance(preset, int):
             continue  # a bad preset is reported when the function is expanded
-        memory.indicators[index] = replace(
-            memory.indicators[index], mode=mode, option=option, preset=preset
-        )
+        mode, option, _ = INDICATOR_DEFAULTS[str(name)]
+        if index < len(memory.indicators):
+            memory.indicators[index] = replace(
+                memory.indicators[index], mode=mode, option=option, preset=preset
+            )
+        off = preset if name in OFF_PRESET_FUNCTIONS else None
+        if (pair := records.get(index + 1)) is None:
+            if off is not None:
+                msg = (
+                    f"panel.buttons[{index}]: can't make this button a {name}: "
+                    "its channel records aren't laid out as expected"
+                )
+                raise ConfigError(msg)
+            continue
+        for record in pair:
+            memory.channels[record] = replace(memory.channels[record], off_preset=off)
 
 
 def _edit_indicators(memory: Panel, original: list[Indicator], items: object) -> None:
@@ -653,7 +676,7 @@ def _apply_indicators(memory: Panel, data: Data) -> None:
     original = list(memory.indicators)
     buttons = _get(panel, "buttons", "panel")
     if isinstance(buttons, list):
-        _indicators_for_functions(memory, buttons)
+        _follow_functions(memory, buttons)
     if isinstance(panel, dict) and "indicators" in panel:
         _edit_indicators(memory, original, panel["indicators"])
 
