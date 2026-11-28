@@ -124,6 +124,7 @@ def test_broken_sections_become_notes() -> None:
         "buttons",
         "indicators",
         "tasks",
+        "listeners",
     ]
 
 
@@ -251,3 +252,37 @@ def test_persistent_memory_and_names() -> None:
 def test_no_persistent_memory_section() -> None:
     memory = decode(panel().image())
     assert (memory.persistent, memory.persistent_names) == ({}, {})
+
+
+def test_listeners() -> None:
+    builder = MemoryBuilder()
+    builder.tasks(
+        11,
+        0x4400,
+        [END],
+        listeners=[
+            bytes.fromhex("ff 10 02 35 1c f2 0a 01 00 00 01"),
+            bytes.fromhex("ff 20 05 15 1c f5 0a 03 00 00 ff"),
+            bytes.fromhex("ff 13 06 ff 00 00 81"),
+            bytes.fromhex("ff 99 07 00 1c 00 00 00 00 00 00"),
+        ],
+    )
+    memory = decode(builder.image())
+    assert isinstance(memory, Panel)
+    start, stop, text, odd = memory.listeners
+    assert (start.kind, start.task, start.mask) == ("start", 2, 0x35)
+    assert start.matches == [0x1C, 0xF2, None, 0x01, None, 0x00, 0x01]
+    assert (stop.kind, stop.task) == ("stop", 5)
+    assert text.kind == "start text"
+    assert odd.kind == "kind 0x99"
+
+
+def test_gateway_listeners() -> None:
+    builder = MemoryBuilder(device_code=0xDC)
+    builder.tasks(
+        19, 0x1600, [END], listeners=[bytes.fromhex("ff 10 01 07 5c ee 07 10")]
+    )
+    memory = decode(builder.image())
+    assert isinstance(memory, Gateway)
+    (listener,) = memory.listeners
+    assert listener.matches == [0x5C, 0xEE, 0x07, 0x10, None, None, None]

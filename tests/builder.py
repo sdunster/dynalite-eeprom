@@ -160,10 +160,23 @@ class MemoryBuilder:
         return self.container(4, address, [sub], size=0x50)
 
     def tasks(
-        self, slot: int, address: int, programs: list[bytes | None], count: int = 64
+        self,
+        slot: int,
+        address: int,
+        programs: list[bytes | None],
+        count: int = 64,
+        listeners: list[bytes] = (),  # type: ignore[assignment]
     ) -> MemoryBuilder:
-        """A task list: pointers at +0x14 lead to a table of `count` tasks."""
-        header = address + 0x30
+        """A task section: listeners (16-byte entries) and a table of tasks.
+
+        At +0x10: ``01 ff``, then pointers to the listener list (+0x20 here)
+        and the task table header (after the listeners).
+        """
+        listener_list = address + 0x20
+        self.put(listener_list, b"\xff" + len(listeners).to_bytes(2))
+        for index, entry in enumerate(listeners):
+            self.put(listener_list + 0x10 + 16 * index, entry.ljust(16, b"\xff"))
+        header = listener_list + 0x10 + 16 * len(listeners)
         table = header + 0x10
         code = table + 2 * count
         pointers = b""
@@ -176,7 +189,7 @@ class MemoryBuilder:
             self.put(code, program)
             code += len(program)
         self.section(address, LIST, b"", slot=slot, size=code - address + 1)
-        self.put(address + 0x10, b"\x01\xff" + (address + 0x20).to_bytes(2))
+        self.put(address + 0x10, b"\x01\xff" + listener_list.to_bytes(2))
         self.put(address + 0x14, header.to_bytes(2))
         self.put(header, b"\xff" + count.to_bytes(2))
         self.put(table, pointers)

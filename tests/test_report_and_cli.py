@@ -16,7 +16,7 @@ from dynalite_eeprom.program import (
     SendPacket,
 )
 
-from .builder import MemoryBuilder
+from .builder import END, MemoryBuilder
 from .test_devices import PACKET, panel, sensor
 
 
@@ -66,6 +66,8 @@ def test_describe_packets() -> None:
         "send 1c 13 80 81 ff 23 ff  (area 19 channel 2: 50%, fade 0.7 s, join 0xff)"
     )
     for packet, text in [
+        ("1c 13 02 72 c0 0a ff", "area 19 channel 3: 25%, fade 10 s, join 0xff"),
+        ("1c 13 ff 71 01 05 ff", "area 19 all channels: 100%, fade 0.5 s, join 0xff"),
         ("1c 13 0a 17 00 00 ff", "area 19: Panic, fade 0.2 s"),
         ("1c 13 00 66 00 00 ff", "area 19: SaveCurrentPreset"),
         ("1c 13 ff 31 00 00 ff", "area 19: OccupancySuspend"),
@@ -208,3 +210,36 @@ def test_render_persistent_memory() -> None:
     lines = render(decode(builder.image())).splitlines()
     assert "$0 = 0xa5 (index 0)" in lines
     assert "$1 = 0x01" in lines
+
+
+def test_render_listeners() -> None:
+    panel_ = MemoryBuilder()
+    panel_.tasks(
+        11,
+        0x4400,
+        [END],
+        listeners=[
+            bytes.fromhex("ff 10 01 15 1c f1 0a 00 00 00 ff"),
+            bytes.fromhex("ff 10 02 35 1c f2 0a 01 00 00 01"),
+            bytes.fromhex("ff 10 03 25 1c f3 ff 63 ff ff ff"),
+            bytes.fromhex("ff 13 06 ff 00 00 81"),
+        ],
+    )
+    lines = render(decode(panel_.image())).splitlines()
+    assert "listeners:" in lines
+    assert "  start task 1 on 1c f1 x 00 x 00 x  (area 241 preset 1, any join)" in lines
+    assert (
+        "  start task 2 on 1c f2 x 01 x 00 01  (area 242 preset 2, join 0x01)" in lines
+    )
+    assert "  start task 3 on 1c f3 x 63 x x ff  (packet pattern)" in lines
+    assert any(
+        line.startswith("  start text task 6 on text pattern, raw ff 13")
+        for line in lines
+    )
+
+    gateway = MemoryBuilder(device_code=0xDC)
+    gateway.tasks(
+        19, 0x1600, [END], listeners=[bytes.fromhex("ff 10 01 07 5c ee 07 10")]
+    )
+    text = render(decode(gateway.image()))
+    assert "  start task 1 on 5c ee 07 10 x x x  (packet pattern)" in text

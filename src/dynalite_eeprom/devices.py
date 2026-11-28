@@ -110,6 +110,33 @@ class Task:
 
 
 @dataclass(frozen=True, slots=True)
+class Listener:
+    """A ``Start(…)`` or ``Stop(…)``: run or stop a task when a message matches.
+
+    Each is a 16-byte entry: ``ff KIND TASK MASK`` and a 7-byte pattern.
+    Bit N of the mask means pattern byte N+1 must match; the sync byte
+    always does, and the others are wildcards (stored as 0xFF).
+    """
+
+    kind: str
+    """``start``, ``stop``, or ``start text`` (a text pattern, not decoded)."""
+    task: int
+    """The task it starts or stops, numbered from 1."""
+    mask: int
+    pattern: bytes
+    """Seven bytes; for a text pattern, the raw entry bytes."""
+    raw: bytes
+
+    @property
+    def matches(self) -> list[int | None]:
+        """The pattern, with None for each wildcard byte."""
+        return [self.pattern[0]] + [
+            byte if self.mask >> index & 1 else None
+            for index, byte in enumerate(self.pattern[1:])
+        ]
+
+
+@dataclass(frozen=True, slots=True)
 class Output:
     """A relay controller output channel."""
 
@@ -156,6 +183,7 @@ class Panel(DeviceMemory):
     buttons: list[Button] = field(default_factory=list)
     indicators: list[Indicator] = field(default_factory=list)
     tasks: list[Task] = field(default_factory=list)
+    listeners: list[Listener] = field(default_factory=list)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -180,6 +208,7 @@ class Gateway(DeviceMemory):
     """A PDEG Ethernet gateway."""
 
     tasks: list[Task] = field(default_factory=list)
+    listeners: list[Listener] = field(default_factory=list)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -248,6 +277,24 @@ def _read_channels(image: Image, section: Section) -> list[Channel]:
             )
         )
     return channels
+
+
+LISTENER_KINDS: Final = {0x10: "start", 0x20: "stop", 0x13: "start text"}
+LISTENER_ENTRY: Final = 16
+
+
+def _read_listeners(image: Image, section: Section) -> list[Listener]:
+    """Read the listener list the task section's first pointer leads to."""
+    header = image.u16(section.address + 0x12)
+    count = image.u16(header + 1)
+    listeners = []
+    for index in range(count):
+        raw = image.read(header + 0x10 + index * LISTENER_ENTRY, LISTENER_ENTRY)
+        kind = LISTENER_KINDS.get(raw[1], f"kind 0x{raw[1]:02x}")
+        listeners.append(
+            Listener(kind=kind, task=raw[2], mask=raw[3], pattern=raw[4:11], raw=raw)
+        )
+    return listeners
 
 
 def _read_tasks(image: Image, section: Section, names: dict[str, str]) -> list[Task]:
@@ -347,6 +394,11 @@ def _decode_panel(image: Image, memory: Panel) -> None:
             "tasks",
             lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
         )
+        _attempt(
+            memory,
+            "listeners",
+            lambda: memory.listeners.extend(_read_listeners(image, tasks)),
+        )
 
 
 def _decode_sensor(image: Image, memory: Sensor) -> None:
@@ -386,6 +438,11 @@ def _decode_gateway(image: Image, memory: Gateway) -> None:
             memory,
             "tasks",
             lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
+        )
+        _attempt(
+            memory,
+            "listeners",
+            lambda: memory.listeners.extend(_read_listeners(image, tasks)),
         )
 
 

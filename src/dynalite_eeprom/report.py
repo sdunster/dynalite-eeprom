@@ -10,6 +10,7 @@ from .devices import (
     Channel,
     DeviceMemory,
     Gateway,
+    Listener,
     Panel,
     RelayController,
     Sensor,
@@ -53,6 +54,8 @@ _AREA_COMMANDS: Final = {
     0x67: "RestoreSavedPreset",
 }
 _FADED_COMMANDS: Final = frozenset({0x04, 0x05, 0x06, 0x0F, 0x17, 0x18})
+_FADE_SCALES: Final = {0x71: 100, 0x72: 1000, 0x73: 60_000}
+"""Fade channel to level: the fade unit, in ms, of each opcode."""
 _SUSPEND_RESUME: Final = {0x11: "PE", 0x31: "Occupancy"}
 
 
@@ -86,6 +89,16 @@ def _packet(packet: bytes) -> str:
     """Describe the DyNet packets tasks send, where the form is plain."""
     text = packet.hex(" ")
     sync, area, data1, opcode, data2, bank, join = packet
+    if sync == 0x1C and opcode in _FADE_SCALES:
+        # data1 is the channel minus one (0xFF = all), data2 the level
+        # (inverted), bank the fade in the opcode's unit.
+        target = "all channels" if data1 == 0xFF else f"channel {data1 + 1}"
+        percent = round((0xFF - data2) * 100 / 0xFE)
+        fade = bank * _FADE_SCALES[opcode]
+        return (
+            f"{text}  (area {area} {target}: {percent}%, "
+            f"fade {_seconds(fade)}, join 0x{join:02x})"
+        )
     if sync == 0x1C and 0x80 <= opcode <= 0x83:
         # data1 is the level, inverted (0xFF = 0 %, 0x01 = 100 %); data2 is
         # the bank of four channels, offset by one (0xFF = channels 1-4).
@@ -181,6 +194,33 @@ def _program(
     return [f"{indent}0x{i.address:04x}  {describe(i, channels)}" for i in program]
 
 
+def _listeners(listeners: Sequence[Listener]) -> list[str]:
+    lines = []
+    if listeners:
+        lines.append("listeners:")
+    for listener in listeners:
+        if listener.kind == "start text":
+            pattern = f"text pattern, raw {listener.raw.hex(' ')}"
+        else:
+            pattern = " ".join(
+                "x" if byte is None else f"{byte:02x}" for byte in listener.matches
+            )
+            pattern += f"  ({_packet_pattern(listener)})"
+        lines.append(f"  {listener.kind} task {listener.task} on {pattern}")
+    return lines
+
+
+def _packet_pattern(listener: Listener) -> str:
+    """Describe a pattern as a packet, wildcards and all, where it's plain."""
+    match = listener.matches
+    if match[0] == 0x1C and match[1] is not None and match[3] in _PACKET_PRESET_OPCODES:
+        bank = match[5] or 0
+        preset = _PACKET_PRESET_OPCODES[match[3]] + 8 * bank
+        join = "any join" if match[6] is None else f"join 0x{match[6]:02x}"
+        return f"area {match[1]} preset {preset}, {join}"
+    return "packet pattern"
+
+
 def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[str]:
     lines = []
     if tasks:
@@ -207,7 +247,7 @@ def _panel(memory: Panel) -> list[str]:
         lines.append(
             f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}"
         )
-    return lines + _tasks(memory.tasks, memory.channels)
+    return lines + _tasks(memory.tasks, memory.channels) + _listeners(memory.listeners)
 
 
 def _sensor(memory: Sensor) -> list[str]:
@@ -252,7 +292,9 @@ def render(memory: DeviceMemory) -> str:
         case RelayController():
             lines += _relay_controller(memory)
         case Gateway():
-            lines += _tasks(memory.tasks, memory.channels)
+            lines += _tasks(memory.tasks, memory.channels) + _listeners(
+                memory.listeners
+            )
     for index, value in sorted(memory.persistent.items()):
         named = memory.persistent_names.get(index)
         lines.append(f"${index} = 0x{value:02x}" + (f" ({named})" if named else ""))
