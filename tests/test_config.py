@@ -1,0 +1,326 @@
+"""Export configuration as YAML and compile it back."""
+
+from __future__ import annotations
+
+import io
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import pytest
+import yaml
+
+from dynalite_eeprom import Change, Image, changes, decode
+from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, run
+from dynalite_eeprom.config import (
+    ConfigError,
+    Data,
+    compile_config,
+    export,
+    load,
+    to_config,
+)
+
+from .builder import DATA, END, MemoryBuilder
+from .test_devices import PACKET, panel, sensor
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+
+def _panel_with_everything() -> MemoryBuilder:
+    builder = panel()
+    builder.section(0xFED0, DATA, b"", slot=17, size=0x120)
+    builder.put(0xFEF0, b"\xa5")
+    builder.tasks(
+        11,
+        0x4400,
+        [PACKET + END],
+        listeners=[bytes.fromhex("ff 10 01 15 1c f1 0a 00 00 00 ff")],
+    )
+    builder.text(0x3A00, {"D": "Hall", "SW1": "On", "T1": "Bye", "PMN0": "index 0"})
+    return builder.stamp(1)
+
+
+def _relay_controller() -> MemoryBuilder:
+    builder = MemoryBuilder(device_code=0x4C, model_id=949, size=0x8000)
+    builder.channels([(111, 1)] + [(1, n) for n in range(2, 13)])
+    return builder.text(0x2D00, {"D": "Relays", "A111": "Exhaust fan"})
+
+
+def _gateway() -> MemoryBuilder:
+    builder = MemoryBuilder(device_code=0xDC, model_id=837)
+    return builder.tasks(
+        19, 0x1600, [PACKET + END], listeners=[bytes.fromhex("ff 10 01 07 5c ee")]
+    )
+
+
+def _unsupported() -> MemoryBuilder:
+    return MemoryBuilder(device_code=0x64, model_id=1117)
+
+
+def _bare_sensor() -> MemoryBuilder:
+    return MemoryBuilder(device_code=0xB3, size=0x8000)
+
+
+BUILDERS: list[Callable[[], MemoryBuilder]] = [
+    _panel_with_everything,
+    sensor,
+    _bare_sensor,
+    _relay_controller,
+    _gateway,
+    _unsupported,
+]
+
+
+def _document(image: Image) -> Data:
+    return load(export(decode(image)))
+
+
+@pytest.mark.parametrize("builder", BUILDERS)
+def test_unchanged_document_compiles_to_the_same_image(
+    builder: Callable[[], MemoryBuilder],
+) -> None:
+    image = builder().image()
+    result = compile_config(_document(image), image, stamp=NOW)
+    assert result.data == image.data  # and the stamp isn't touched
+
+
+def test_export_shows_the_device() -> None:
+    text = export(decode(_panel_with_everything().image()))
+    assert text.startswith("# Device 0xfd box 7 (Hall), exported by dynalite-eeprom.\n")
+    data = yaml.safe_load(text)
+    assert data["device"] == {
+        "code": 0xFD,
+        "box": 7,
+        "model": 864,
+        "firmware": "3.23",
+        "pcb": "2.3",
+        "kind": "Panel",
+    }
+    assert "code: 0xfd" in text
+    assert "- {index: 0, area: 1, channel: 0}" in text
+    assert data["programmed"] == "2025-01-01T00:00:01+00:00"
+    assert data["persistent"] == {0: {"value": 0xA5, "name": "index 0"}}
+    button = data["panel"]["buttons"][0]
+    assert button["label"] == "On"
+    assert button["events"]["press"][0].endswith(
+        "recall preset 1 on area 5 all channels, fade 2 s, join 0xff"
+    )
+    (task,) = data["panel"]["tasks"]
+    assert (task["number"], task["name"]) == (1, "Bye")
+    (listener,) = data["panel"]["listeners"]
+    assert listener == {
+        "kind": "start",
+        "task": 1,
+        "mask": 0x15,
+        "pattern": "1c f1 0a 00 00 00 ff",
+    }
+
+
+def test_export_sensor() -> None:
+    data = _document(sensor().image())
+    settings = data["sensor"]
+    assert isinstance(settings, dict)
+    off, medium, low, _ = settings["presets"]
+    assert off == {"preset": 1, "enabled": False}
+    assert medium["timeout_s"] == "global"
+    assert medium["on_motion"] is None
+    assert low["timeout_s"] == 30
+    assert settings["light"]["bands"][1]["actions"] is None
+
+
+def test_export_relay_controller_and_notes() -> None:
+    data = _document(_relay_controller().image())
+    outputs = data["relay_controller"]["outputs"]  # type: ignore[index]
+    assert outputs[0] == {
+        "number": 1,
+        "area": 111,
+        "channel": 1,
+        "area_name": "Exhaust fan",
+    }
+    unknown = MemoryBuilder(device_code=0x4C, model_id=1, size=0x8000).image()
+    assert _document(unknown)["notes"] == ["outputs: unknown output count for model 1"]
+
+
+def test_sensor_edit() -> None:
+    image = sensor().image()
+    data = _document(image)
+    settings = data["sensor"]
+    assert isinstance(settings, dict)
+    settings["motion_led"] = False
+    settings["no_motion_timeout_s"] = 600
+    settings["presets"][2]["timeout_s"] = "global"
+    settings["presets"][1]["timeout_s"] = 45
+    settings["light"]["open_loop_enabled"] = False
+    settings["light"]["bands"][0]["high_lux"] = 150
+    result = compile_config(data, image, stamp=NOW)
+    assert Change(0x0223, b"\xf8") in changes(image, result)
+    edited = to_config(decode(result))
+    assert edited["programmed"] == NOW.isoformat()
+    assert edited["sensor"] == settings
+
+
+def test_edit_without_a_stamp_keeps_the_old_one() -> None:
+    image = sensor().stamp(1).image()
+    data = _document(image)
+    data["sensor"]["motion_led"] = False  # type: ignore[index]
+    assert changes(image, compile_config(data, image)) == [Change(0x0223, b"\xf8")]
+
+
+def test_programmed_in_the_document_is_ignored() -> None:
+    image = sensor().image()
+    data = _document(image)
+    data["programmed"] = "2030-01-01T00:00:00+00:00"
+    assert compile_config(data, image).data == image.data
+
+
+def test_edits_that_cant_be_written_are_listed() -> None:
+    image = sensor().image()
+    data = _document(image)
+    data["name"] = "Renamed"
+    settings = data["sensor"]
+    assert isinstance(settings, dict)
+    settings["presets"][1]["flags"] = 0xEE
+    settings["presets"][1]["on_no_motion"][0] = "something else"
+    settings["light"]["bands"].pop()
+    del data["channels"]
+    data["extra"] = 1
+    with pytest.raises(ConfigError) as error:
+        compile_config(data, image)
+    assert str(error.value) == (
+        "can't write these (yet): name, channels (missing), "
+        "sensor.presets[1].flags, sensor.presets[1].on_no_motion[0], "
+        "sensor.light.bands, extra (unknown)"
+    )
+
+
+def test_bool_and_int_are_told_apart() -> None:
+    image = sensor().image()
+    data = _document(image)
+    data["format"] = True
+    with pytest.raises(ConfigError, match="unknown format True"):
+        load(yaml.safe_dump(data))
+    data["format"] = 1
+    data["channels"][0]["channel"] = False  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"channels\[0\].channel"):
+        compile_config(data, image)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda d: d["sensor"].update(motion_led=1),
+            "sensor.motion_led: expected true or false, got 1",
+        ),
+        (
+            lambda d: d["sensor"].update(action_delay_s="10"),
+            "sensor.action_delay_s: expected a whole number",
+        ),
+        (
+            lambda d: d["sensor"].update(action_delay_s=True),
+            "sensor.action_delay_s: expected a whole number",
+        ),
+        (
+            lambda d: d["sensor"]["presets"][1].update(timeout_s="never"),
+            r"sensor.presets\[1\].timeout_s: expected a whole number",
+        ),
+        (
+            lambda d: d["sensor"]["presets"].pop(),
+            r"can't write these \(yet\): sensor.presets$",
+        ),
+        (lambda d: d["sensor"].pop("light"), "sensor.light: missing"),
+        (
+            lambda d: d["sensor"]["light"]["bands"].pop(),
+            r"can't write these \(yet\): sensor.light.bands$",
+        ),
+        (lambda d: d.pop("sensor"), "^sensor: missing"),
+        (
+            lambda d: d["sensor"].update(action_delay_s=256),
+            "action delay: 256 doesn't fit",
+        ),
+        (
+            lambda d: d["device"].update(box=8),
+            "for device 0xb3 box 8, but the dump is 0xb3 box 7",
+        ),
+    ],
+)
+def test_bad_documents(edit: Callable[[Data], object], message: str) -> None:
+    image = sensor().image()
+    data = _document(image)
+    edit(data)
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("format: [", "not valid YAML"),
+        ("- 1", "isn't a mapping"),
+        ("format: 2", "unknown format 2"),
+    ],
+)
+def test_bad_yaml(text: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load(text)
+
+
+def test_cli_export_and_compile(tmp_path: Path) -> None:
+    dump = tmp_path / "hall.bin"
+    dump.write_bytes(sensor().image().data)
+    config = tmp_path / "hall.yaml"
+    out, err = io.StringIO(), io.StringIO()
+    assert run(["export", str(dump), "-o", str(config)], out, err) == EXIT_OK
+    assert run(["export", str(dump)], out, err) == EXIT_OK
+    assert out.getvalue() == config.read_text()
+
+    new = tmp_path / "new.bin"
+    out = io.StringIO()
+    compile_args = ["compile", str(config), "--base", str(dump), "-o", str(new)]
+    assert run(compile_args, out, err) == EXIT_OK
+    assert out.getvalue() == "no changes\n"
+    assert new.read_bytes() == dump.read_bytes()
+
+    config.write_text(
+        config.read_text().replace("motion_led: true", "motion_led: false")
+    )
+    out = io.StringIO()
+    assert run([*compile_args, "--keep-stamp"], out, err) == EXIT_OK
+    assert out.getvalue() == "0x0223: f8\n"
+    out = io.StringIO()
+    assert run(compile_args, out, err) == EXIT_OK
+    assert out.getvalue().splitlines()[-1] == "0x0223: f8"
+    assert out.getvalue().startswith("0x001a: 00")
+    assert err.getvalue() == ""
+
+
+def test_cli_errors(tmp_path: Path) -> None:
+    dump = tmp_path / "hall.bin"
+    dump.write_bytes(sensor().image().data)
+    config = tmp_path / "hall.yaml"
+    config.write_text("format: 2\n")
+    err = io.StringIO()
+    args = ["compile", str(config), "--base", str(dump), "-o", str(tmp_path / "x")]
+    assert run(args, io.StringIO(), err) == EXIT_ERROR
+    assert err.getvalue() == "dynalite-eeprom: unknown format 2 (expected 1)\n"
+    assert not (tmp_path / "x").exists()
+    err = io.StringIO()
+    assert (
+        run(["export", str(tmp_path / "missing.bin")], io.StringIO(), err) == EXIT_ERROR
+    )
+    assert err.getvalue().startswith("dynalite-eeprom: ")
+
+
+def test_cli_show_is_the_default(tmp_path: Path) -> None:
+    dump = tmp_path / "hall.bin"
+    dump.write_bytes(sensor().image().data)
+    out = io.StringIO()
+    assert run(["show", str(dump)], out, io.StringIO()) == EXIT_OK
+    shown = out.getvalue()
+    out = io.StringIO()
+    assert run([str(dump)], out, io.StringIO()) == EXIT_OK
+    assert out.getvalue() == shown

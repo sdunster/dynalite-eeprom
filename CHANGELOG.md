@@ -13,3 +13,8 @@
   `changes` lists the byte runs that differ. Writable: the programming stamp,
   and sensor settings (motion LED, timeouts, action delay, resend inhibit,
   light detector settings and band limits).
+- Configuration as YAML: `dynalite-eeprom export FILE` writes a device's
+  configuration, and `dynalite-eeprom compile CONFIG --base FILE -o OUT`
+  applies an edited one to its dump, sets the stamp, and lists the changed
+  bytes. Edits that can't be written yet are refused by path. The old
+  `dynalite-eeprom FILE…` still works (now also `show`). Depends on PyYAML.

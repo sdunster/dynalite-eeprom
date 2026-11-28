@@ -6,7 +6,7 @@ names, and tasks.
 
 An unofficial tool, not affiliated with or endorsed by Signify.
 
-It reads files only, and never talks to a bus. Make the dumps with
+It reads and writes files only, and never talks to a bus. Make the dumps with
 [dynet-cli](https://github.com/sdunster/dynet-cli)'s `dynet dump -o`, which
 reads a device's whole EEPROM over the gateway.
 
@@ -52,6 +52,35 @@ if isinstance(memory, Panel):
             for instruction in event.program:
                 print(button.number, event.name, describe(instruction, memory.channels))
 ```
+
+## Configuration as YAML
+
+`export` writes everything the decoder understands about a device as a YAML
+document. Edit it, then `compile` it against the dump it came from to get the
+new memory image and the bytes that changed:
+
+```console
+$ dynalite-eeprom export hall.bin -o hall.yaml
+$ $EDITOR hall.yaml                      # motion_led: false
+$ dynalite-eeprom compile hall.yaml --base hall.bin -o hall-new.bin
+0x001a: 00 03 95 f5 cf
+0x0223: f8
+```
+
+The document shows the whole device, but only some settings can be written
+so far (the comment at its top lists them; see Editing below). Compiling
+checks itself: it exports the new image again and refuses unless that gives
+back your document, naming each setting it can't write yet:
+
+```console
+$ dynalite-eeprom compile hall.yaml --base hall.bin -o hall-new.bin
+dynalite-eeprom: can't write these (yet): name, sensor.presets[2].on_motion[0]
+```
+
+When anything changes, compiling sets the programming stamp to now, as System
+Builder does on each write (`--keep-stamp` leaves it). Programs are shown as
+read-only text for now; a writable program syntax comes later. Like the
+dumps, the documents describe a real site: keep them out of public places.
 
 ## Editing
 

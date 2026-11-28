@@ -1,0 +1,461 @@
+"""Device configuration as YAML: export it from memory, compile it back.
+
+`export` turns decoded memory into a YAML document that shows everything the
+decoder understands. `compile_config` takes an edited document and the dump
+it was exported from, and returns the new memory image.
+
+Compiling never rebuilds memory from scratch. The document's writable
+settings are applied to the dump (see `encode`), and every other byte stays
+as read. The compiled image is then exported again, and compiling fails
+unless that gives back the same document (apart from ``programmed``). So an
+edit to anything that can't be written yet, such as a button program or a
+name, is refused with its path, never dropped.
+
+The ``programmed`` stamp is set by compiling, not by the document: when
+anything else changes, it's set to the time given (System Builder does the
+same on each write).
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING, Final, override
+
+import yaml
+
+from .devices import (
+    DeviceMemory,
+    Gateway,
+    LightBand,
+    LightDetector,
+    Listener,
+    Panel,
+    RelayController,
+    Sensor,
+    SensorPreset,
+    Task,
+    decode,
+)
+from .encode import EncodeError, encode
+from .report import describe
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from datetime import datetime
+
+    from .devices import Channel
+    from .image import Image
+    from .program import Instruction
+
+type Data = dict[str, object]
+
+FORMAT: Final = 1
+"""The document format version, stored as ``format``."""
+GLOBAL: Final = "global"
+"""A sensor preset that uses the sensor's global no-motion timeout."""
+STAMP_KEY: Final = "programmed"
+WRITABLE: Final = """\
+Writable now: sensor motion_led, no_motion_timeout_s, action_delay_s,
+resend_inhibit_s, each preset's timeout_s, and the light settings and band
+limits. Everything else is shown for reference: compiling refuses changes to
+it, and keeps the bytes it doesn't understand as they were.\
+"""
+
+
+class ConfigError(ValueError):
+    """A configuration document that can't be compiled."""
+
+
+class Hex(int):
+    """An int that YAML shows in hex, such as a device code or flags."""
+
+    __slots__ = ()
+
+
+class _Dumper(yaml.SafeDumper):
+    @override
+    def ignore_aliases(self, data: object) -> bool:
+        return True
+
+
+def _represent_hex(dumper: yaml.SafeDumper, value: Hex) -> yaml.Node:
+    return dumper.represent_scalar("tag:yaml.org,2002:int", f"0x{value:02x}")
+
+
+class Inline(dict[str, object]):
+    """A small mapping that YAML shows on one line, such as a channel."""
+
+    __slots__ = ()
+
+
+def _represent_inline(dumper: yaml.SafeDumper, value: Inline) -> yaml.Node:
+    return dumper.represent_mapping(
+        "tag:yaml.org,2002:map", value.items(), flow_style=True
+    )
+
+
+_Dumper.add_representer(Hex, _represent_hex)
+_Dumper.add_representer(Inline, _represent_inline)
+
+
+# Export.
+
+
+def _program(
+    program: Sequence[Instruction] | None, channels: Sequence[Channel]
+) -> list[str] | None:
+    if program is None:
+        return None
+    return [f"0x{i.address:04x}  {describe(i, channels)}" for i in program]
+
+
+def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[Data]:
+    return [
+        {
+            "number": task.number,
+            "name": task.name,
+            "program": _program(task.program, channels),
+        }
+        for task in tasks
+    ]
+
+
+def _listeners(listeners: Sequence[Listener]) -> list[Data]:
+    return [
+        {
+            "kind": listener.kind,
+            "task": listener.task,
+            "mask": Hex(listener.mask),
+            "pattern": listener.pattern.hex(" "),
+        }
+        for listener in listeners
+    ]
+
+
+def _panel(memory: Panel) -> Data:
+    channels = memory.channels
+    return {
+        "buttons": [
+            {
+                "number": button.number,
+                "label": button.label,
+                "flags": Hex(button.flags),
+                "events": {
+                    event.name: _program(event.program, channels)
+                    for event in button.events
+                },
+            }
+            for button in memory.buttons
+        ],
+        "indicators": [
+            {
+                "number": indicator.number,
+                "mode": Hex(indicator.mode),
+                "preset": indicator.preset,
+            }
+            for indicator in memory.indicators
+        ],
+        "tasks": _tasks(memory.tasks, channels),
+        "listeners": _listeners(memory.listeners),
+    }
+
+
+def _sensor_preset(preset: SensorPreset, channels: Sequence[Channel]) -> Data:
+    if not preset.enabled:
+        return {"preset": preset.preset, "enabled": False}
+    return {
+        "preset": preset.preset,
+        "enabled": True,
+        "flags": Hex(preset.flags),
+        "timeout_s": GLOBAL if preset.timeout_s is None else preset.timeout_s,
+        "on_motion": _program(preset.on_motion, channels),
+        "on_no_motion": _program(preset.on_no_motion, channels),
+    }
+
+
+def _light(light: LightDetector, channels: Sequence[Channel]) -> Data:
+    return {
+        "reporting_min_s": light.reporting_min_s,
+        "reporting_max_s": light.reporting_max_s,
+        "reporting_delta_lux": light.reporting_delta_lux,
+        "closed_loop_update_ms": light.closed_loop_update_ms,
+        "switch_off_delay_min": light.switch_off_delay_min,
+        "decrement_steps": light.decrement_steps,
+        "increment_steps": light.increment_steps,
+        "open_loop_enabled": light.open_loop_enabled,
+        "open_loop_update_ms": light.open_loop_update_ms,
+        "bands": [
+            {
+                "number": band.number,
+                "low_lux": band.low_lux,
+                "high_lux": band.high_lux,
+                "actions": _program(band.actions, channels),
+            }
+            for band in light.bands
+        ],
+    }
+
+
+def _sensor(memory: Sensor) -> Data:
+    channels = memory.channels
+    return {
+        "motion_area": memory.motion_area,
+        "motion_led": memory.motion_led,
+        "no_motion_timeout_s": memory.no_motion_timeout_s,
+        "action_delay_s": memory.action_delay_s,
+        "resend_inhibit_s": memory.resend_inhibit_s,
+        "presets": [_sensor_preset(p, channels) for p in memory.presets],
+        "light": None if memory.light is None else _light(memory.light, channels),
+    }
+
+
+def _relay_controller(memory: RelayController) -> Data:
+    return {
+        "outputs": [
+            {
+                "number": output.number,
+                "area": output.channel.area,
+                "channel": output.channel.channel,
+                "area_name": output.area_name,
+            }
+            for output in memory.outputs
+        ]
+    }
+
+
+def to_config(memory: DeviceMemory) -> Data:
+    """Return the configuration document for `memory`, as plain data."""
+    header = memory.header
+    data: Data = {
+        "format": FORMAT,
+        "device": {
+            "code": Hex(header.device_code),
+            "box": header.box,
+            "model": header.model_id,
+            "firmware": header.firmware,
+            "pcb": header.pcb,
+            "kind": type(memory).__name__,
+        },
+        STAMP_KEY: memory.stamp.isoformat() if memory.stamp else None,
+        "name": memory.name,
+        "text": dict(memory.text),
+        "channels": [
+            Inline(index=c.index, area=c.area, channel=c.channel)
+            for c in memory.channels
+        ],
+    }
+    match memory:
+        case Panel():
+            data["panel"] = _panel(memory)
+        case Sensor():
+            data["sensor"] = _sensor(memory)
+        case RelayController():
+            data["relay_controller"] = _relay_controller(memory)
+        case Gateway():
+            data["gateway"] = {
+                "tasks": _tasks(memory.tasks, memory.channels),
+                "listeners": _listeners(memory.listeners),
+            }
+    if memory.persistent:
+        data["persistent"] = {
+            index: {"value": Hex(value), "name": memory.persistent_names.get(index)}
+            for index, value in sorted(memory.persistent.items())
+        }
+    if memory.notes:
+        data["notes"] = list(memory.notes)
+    return data
+
+
+def export(memory: DeviceMemory) -> str:
+    """Return `memory`'s configuration as a YAML document."""
+    header = memory.header
+    name = f" ({memory.name})" if memory.name else ""
+    title = f"Device 0x{header.device_code:02x} box {header.box}{name}"
+    comment = [
+        f"{title}, exported by dynalite-eeprom.",
+        *WRITABLE.splitlines(),
+    ]
+    body = yaml.dump(
+        to_config(memory),
+        Dumper=_Dumper,
+        sort_keys=False,
+        allow_unicode=True,
+        width=100,
+    )
+    return "".join(f"# {line}\n" for line in comment) + body
+
+
+# Compile.
+
+
+def load(text: str) -> Data:
+    """Parse a YAML configuration document."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        msg = f"not valid YAML: {error}"
+        raise ConfigError(msg) from error
+    if not isinstance(data, dict):
+        msg = "the document isn't a mapping"
+        raise ConfigError(msg)
+    version = data.get("format")
+    if type(version) is not int or version != FORMAT:
+        msg = f"unknown format {version!r} (expected {FORMAT})"
+        raise ConfigError(msg)
+    return data
+
+
+def _get(data: object, key: str, path: str) -> object:
+    if not isinstance(data, dict) or key not in data:
+        msg = f"{path}.{key}: missing" if path else f"{key}: missing"
+        raise ConfigError(msg)
+    return data[key]
+
+
+def _int(data: object, key: str, path: str) -> int:
+    value = _get(data, key, path)
+    if not isinstance(value, int) or isinstance(value, bool):
+        msg = f"{path}.{key}: expected a whole number, got {value!r}"
+        raise ConfigError(msg)
+    return value
+
+
+def _bool(data: object, key: str, path: str) -> bool:
+    value = _get(data, key, path)
+    if not isinstance(value, bool):
+        msg = f"{path}.{key}: expected true or false, got {value!r}"
+        raise ConfigError(msg)
+    return value
+
+
+def _apply_presets(
+    presets: list[SensorPreset], data: object, path: str
+) -> list[SensorPreset]:
+    if not isinstance(data, list) or len(data) != len(presets):
+        return presets  # adding or removing presets is refused when compared
+    result = []
+    for index, (preset, item) in enumerate(zip(presets, data, strict=True)):
+        if not preset.enabled:
+            result.append(preset)  # nothing writable in a disabled preset
+            continue
+        where = f"{path}[{index}]"
+        timeout: int | None = None
+        if _get(item, "timeout_s", where) != GLOBAL:
+            timeout = _int(item, "timeout_s", where)
+        result.append(replace(preset, timeout_s=timeout))
+    return result
+
+
+def _apply_light(light: LightDetector, data: object, path: str) -> LightDetector:
+    numbers = {
+        key: _int(data, key, path)
+        for key in (
+            "reporting_min_s",
+            "reporting_max_s",
+            "reporting_delta_lux",
+            "closed_loop_update_ms",
+            "switch_off_delay_min",
+            "decrement_steps",
+            "increment_steps",
+            "open_loop_update_ms",
+        )
+    }
+    bands_data = _get(data, "bands", path)
+    bands: list[LightBand] = list(light.bands)
+    if isinstance(bands_data, list) and len(bands_data) == len(light.bands):
+        bands = [
+            _apply_band(band, item, f"{path}.bands[{index}]")
+            for index, (band, item) in enumerate(
+                zip(light.bands, bands_data, strict=True)
+            )
+        ]
+    return replace(
+        light,
+        **numbers,
+        open_loop_enabled=_bool(data, "open_loop_enabled", path),
+        bands=bands,
+    )
+
+
+def _apply_band(band: LightBand, item: object, where: str) -> LightBand:
+    return replace(
+        band,
+        low_lux=_int(item, "low_lux", where),
+        high_lux=_int(item, "high_lux", where),
+    )
+
+
+def _apply_sensor(memory: Sensor, data: Data) -> None:
+    sensor = _get(data, "sensor", "")
+    if memory.motion_led is not None:
+        memory.motion_led = _bool(sensor, "motion_led", "sensor")
+        memory.no_motion_timeout_s = _int(sensor, "no_motion_timeout_s", "sensor")
+        memory.action_delay_s = _int(sensor, "action_delay_s", "sensor")
+        memory.resend_inhibit_s = _int(sensor, "resend_inhibit_s", "sensor")
+        memory.presets = _apply_presets(
+            memory.presets, _get(sensor, "presets", "sensor"), "sensor.presets"
+        )
+    if memory.light is not None:
+        memory.light = _apply_light(
+            memory.light, _get(sensor, "light", "sensor"), "sensor.light"
+        )
+
+
+def _differences(wanted: object, got: object, path: str = "") -> list[str]:
+    if isinstance(wanted, dict) and isinstance(got, dict):
+        found = []
+        for key in [*got, *(k for k in wanted if k not in got)]:
+            where = f"{path}.{key}" if path else str(key)
+            if key not in wanted:
+                found.append(f"{where} (missing)")
+            elif key not in got:
+                found.append(f"{where} (unknown)")
+            else:
+                found += _differences(wanted[key], got[key], where)
+        return found
+    if isinstance(wanted, list) and isinstance(got, list) and len(wanted) == len(got):
+        return [
+            difference
+            for index, (mine, theirs) in enumerate(zip(wanted, got, strict=True))
+            for difference in _differences(mine, theirs, f"{path}[{index}]")
+        ]
+    if type(wanted) is bool or type(got) is bool:
+        return [] if type(wanted) is type(got) and wanted == got else [path]
+    return [] if wanted == got else [path]
+
+
+def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -> Image:
+    """Return `image` with the configuration in `data` applied.
+
+    `image` is the dump `data` was exported from. If anything changes and
+    `stamp` is given, the programming stamp is set to it. Raises
+    `ConfigError` if `data` is for another device, a value is the wrong
+    type or out of range, or something that can't be written was changed.
+    """
+    memory = decode(image)
+    device = _get(data, "device", "")
+    code, box = _int(device, "code", "device"), _int(device, "box", "device")
+    header = memory.header
+    if (code, box) != (header.device_code, header.box):
+        msg = (
+            f"the document is for device 0x{code:02x} box {box}, but the dump "
+            f"is 0x{header.device_code:02x} box {header.box}"
+        )
+        raise ConfigError(msg)
+    if isinstance(memory, Sensor):
+        _apply_sensor(memory, data)
+    try:
+        result = encode(memory, image)
+        if stamp is not None and result.data != image.data:
+            memory.stamp = stamp
+            result = encode(memory, image)
+    except EncodeError as error:
+        raise ConfigError(str(error)) from error
+    got = to_config(decode(result))
+    wanted = {k: v for k, v in data.items() if k != STAMP_KEY}
+    if differences := _differences(
+        wanted, {k: v for k, v in got.items() if k != STAMP_KEY}
+    ):
+        msg = "can't write these (yet): " + ", ".join(differences)
+        raise ConfigError(msg)
+    return result

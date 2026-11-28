@@ -26,6 +26,7 @@ from dynalite_eeprom import (
     decode,
     encode,
 )
+from dynalite_eeprom.config import compile_config, export, load
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
 pytestmark = pytest.mark.skipif(not SITE, reason="DYNALITE_EEPROM_SITE isn't set")
@@ -152,3 +153,11 @@ def test_motion_led_is_one_bit_on_every_sensor() -> None:
         assert change.data[0] ^ image.data[change.address] == 0x04, path
         sensors += 1
     assert sensors
+
+
+def test_every_dump_exports_and_compiles_back() -> None:
+    dumps, _ = _site()
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        document = load(export(decode(image)))
+        assert compile_config(document, image).data == image.data, path
