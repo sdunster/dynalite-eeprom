@@ -83,9 +83,9 @@ def test_panel() -> None:
         "RecallPreset",
         "End",
     ]
-    assert [(i.number, i.mode, i.preset) for i in memory.indicators] == [
-        (1, 0x30, 1),
-        (2, 0xFF, None),
+    assert [(i.number, i.mode, i.option, i.preset) for i in memory.indicators] == [
+        (1, 0x30, 0xFF, 1),
+        (2, 0xFF, 0xFF, None),
     ]
     # Task 2 is empty, task 3 has no pointer, and task 5 is empty with its
     # default name: all left out. Task 4 is empty but named, so it's kept.

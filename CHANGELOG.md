@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Indicators follow the button functions: when a button's `function`
+  changes, compiling gives its indicator the mode and preset System Builder
+  gives that function (before, an indicator kept following the old preset).
+  `panel.indicators` `mode` and `preset` are writable too. `Indicator` has a
+  new `option` field (byte 5), which `encode` can write.
+
 - Panel buttons can be pointed at another area: change the `area` (and
   `channel`) in a button's `function`, or at the button's level for a
   button with programs. Both of the button's channel records (13 + n and

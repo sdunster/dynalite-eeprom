@@ -151,6 +151,15 @@ record, and System Builder keeps a second copy of it (button n uses records
 and refuses on a panel where they don't pair. `channels` doesn't list those
 records, since the buttons show them.
 
+Indicators follow the buttons. When a button's `function` changes (or a
+button with programs is given one), compiling gives its indicator what
+System Builder gives that function: the mode (0x30 recall preset, 0x70
+toggle, 0x4f one-touch ramp, 0xff task) and the preset it follows (the
+preset, or the off preset for a toggle or ramp). Every function button at
+the test site matches, apart from an option byte on two toggles. A button
+given `events` keeps its indicator. An indicator's `mode` and `preset` can
+also be edited in `panel.indicators`, and an edit there wins.
+
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)
 and program, and unlisted tasks are left empty. They're laid out as System
 Builder does: the startup program, then tasks 1-64 back to back, with the
@@ -167,8 +176,8 @@ holds more than names.
 Relay controllers' outputs are writable: each output's `area` and logical
 `channel`, written in place in its channel record (the record's other
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
-names are the `A<area>` keys in `text`. Listeners, indicators and sensor
-programs are still read-only. Like the
+names are the `A<area>` keys in `text`. Listeners and sensor programs are
+still read-only. Like the
 dumps, the documents describe a real site: keep them out of public places.
 
 ## Editing
@@ -193,7 +202,8 @@ as read. `encode` decodes its result and raises `EncodeError` unless that
 gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
 every device; relay controller outputs' area and logical channel; panel
-buttons (through the YAML configuration); and on sensors
+buttons (through the YAML configuration); panel indicators' mode, option
+byte and preset; and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
 delay, the resend inhibit period, and the light detector's settings and band
 limits. Unchanged memory encodes to the

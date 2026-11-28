@@ -90,13 +90,24 @@ class Button:
 
 @dataclass(frozen=True, slots=True)
 class Indicator:
-    """How a button's indicator behaves (not fully decoded)."""
+    """How a button's indicator behaves (not fully decoded).
+
+    An 8-byte record: ``7f MODE 11 00 fe OPTION P P``. System Builder sets
+    MODE, OPTION and P from the button's function (see `INDICATOR_DEFAULTS`
+    in `config`); the other bytes are the same on every button seen.
+    """
 
     number: int
     mode: int
-    """Seen: 0x30 recall preset, 0x70 toggle, 0x3F custom, 0xFF task."""
+    """Byte 1. Seen: 0x30 recall preset, 0x70 toggle, 0x4F one-touch ramp,
+    0x3F custom, 0xFF task or none."""
+    option: int
+    """Byte 5. 0xFF, or 0x00 on every one-touch ramp button and two toggles;
+    meaning unknown."""
     preset: int | None
-    """The preset (from 1) the indicator follows, or None."""
+    """The preset (from 1) the indicator follows (byte 6), or None. For a
+    toggle or ramp it's the off preset. Byte 7 is the same on every button
+    but one custom one."""
     raw: bytes
 
 
@@ -444,6 +455,7 @@ def _read_indicators(image: Image, section: Section) -> list[Indicator]:
             Indicator(
                 number=index + 1,
                 mode=raw[1],
+                option=raw[5],
                 preset=None if raw[6] == 0xFF else raw[6] + 1,
                 raw=raw,
             )

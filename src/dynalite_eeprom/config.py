@@ -27,6 +27,7 @@ import yaml
 from .devices import (
     DeviceMemory,
     Gateway,
+    Indicator,
     LightBand,
     LightDetector,
     Listener,
@@ -68,7 +69,9 @@ STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
 Writable now: the device name, `text`, relay outputs' area and channel,
 panel buttons (label, flags, and a
-`function` or `events` programs), panel tasks (number, name and program;
+`function` or `events` programs), panel indicators (mode and preset; a
+button whose function changes gets the indicator System Builder gives that
+function, unless its indicator is edited too), panel tasks (number, name and program;
 listeners stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each preset's timeout_s, and the light settings and band limits. Everything
@@ -82,6 +85,18 @@ lc, the logical channel record it acts on.\
 _SHOWN_ELSEWHERE: Final = re.compile(r"D|SW\d+|T\d+|PMN\d+")
 """Text keys the document shows as fields instead: the device name, button
 labels, task names and persistent memory names."""
+
+
+INDICATOR_DEFAULTS: Final[dict[str, tuple[int, int, str | None]]] = {
+    "RecallUserPreset": (0x30, 0xFF, "preset"),
+    "TogglePreset": (0x70, 0xFF, "off_preset"),
+    "OneTouchRampOnly": (0x4F, 0x00, "off_preset"),
+    "LocalTaskControl": (0xFF, 0xFF, None),
+}
+"""The indicator System Builder gives each button function: its mode, its
+option byte, and the function setting that holds the preset it follows (none
+for a task). Every such button at the test site matches, except two toggles
+whose option byte is 0x00."""
 
 
 class ConfigError(ValueError):
@@ -173,6 +188,17 @@ def _listeners(listeners: Sequence[Listener]) -> list[Data]:
     ]
 
 
+def _indicators(indicators: Sequence[Indicator]) -> list[Data]:
+    return [
+        {
+            "number": indicator.number,
+            "mode": Hex(indicator.mode),
+            "preset": indicator.preset,
+        }
+        for indicator in indicators
+    ]
+
+
 def _panel(memory: Panel) -> Data:
     channels = memory.channels
     records = button_records(memory) or {}
@@ -181,14 +207,7 @@ def _panel(memory: Panel) -> Data:
             _button(button, channels, records.get(button.number, (None,))[0])
             for button in memory.buttons
         ],
-        "indicators": [
-            {
-                "number": indicator.number,
-                "mode": Hex(indicator.mode),
-                "preset": indicator.preset,
-            }
-            for indicator in memory.indicators
-        ],
+        "indicators": _indicators(memory.indicators),
         "tasks": _tasks(memory.tasks, channels),
         "listeners": _listeners(memory.listeners),
     }
@@ -572,6 +591,73 @@ def _retarget_buttons(memory: Panel, data: Data) -> None:
             )
 
 
+def _follows(settings: Data) -> tuple[object, object] | None:
+    """Return the function and preset a button's indicator follows, if known."""
+    name = settings.get("name")
+    if not isinstance(name, str) or name not in INDICATOR_DEFAULTS:
+        return None
+    key = INDICATOR_DEFAULTS[name][2]
+    return name, None if key is None else settings.get(key)
+
+
+def _indicators_for_functions(memory: Panel, buttons: list[object]) -> None:
+    """Give each button whose function changed System Builder's indicator."""
+    for index, button in enumerate(buttons):
+        if not (index < len(memory.indicators) and index < len(memory.buttons)):
+            break
+        function = button.get("function") if isinstance(button, dict) else None
+        if not isinstance(function, dict) or (wanted := _follows(function)) is None:
+            continue
+        before = recognise(memory.buttons[index], memory.channels)
+        if before is not None and _follows(before) == wanted:
+            continue
+        name, preset = wanted
+        mode, option, _ = INDICATOR_DEFAULTS[str(name)]
+        if preset is not None and not isinstance(preset, int):
+            continue  # a bad preset is reported when the function is expanded
+        memory.indicators[index] = replace(
+            memory.indicators[index], mode=mode, option=option, preset=preset
+        )
+
+
+def _edit_indicators(memory: Panel, original: list[Indicator], items: object) -> None:
+    """Apply the mode and preset the document gives each indicator."""
+    if not isinstance(items, list) or len(items) != len(original):
+        msg = f"panel.indicators: expected a list of {len(original)} indicators"
+        raise ConfigError(msg)
+    for index, (item, before) in enumerate(zip(items, original, strict=True)):
+        where = f"panel.indicators[{index}]"
+        if _int(item, "number", where) != before.number:
+            msg = f"{where}.number: expected {before.number}"
+            raise ConfigError(msg)
+        if unknown := sorted(set(item) - {"number", "mode", "preset"}):
+            msg = f"{where}: unknown keys {', '.join(map(str, unknown))}"
+            raise ConfigError(msg)
+        mode = _int(item, "mode", where)
+        preset = (
+            None if _get(item, "preset", where) is None else _int(item, "preset", where)
+        )
+        if (mode, preset) != (before.mode, before.preset):
+            memory.indicators[index] = replace(
+                memory.indicators[index], mode=mode, preset=preset
+            )
+
+
+def _apply_indicators(memory: Panel, data: Data) -> None:
+    """Set indicators from changed button functions, then from the document.
+
+    An indicator the document edits keeps the edit, even if its button's
+    function changed too.
+    """
+    panel = _get(data, "panel", "")
+    original = list(memory.indicators)
+    buttons = _get(panel, "buttons", "panel")
+    if isinstance(buttons, list):
+        _indicators_for_functions(memory, buttons)
+    if isinstance(panel, dict) and "indicators" in panel:
+        _edit_indicators(memory, original, panel["indicators"])
+
+
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
     if isinstance(memory, Sensor):
@@ -579,6 +665,7 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
     if isinstance(memory, RelayController):
         _apply_relay_controller(memory, data)
     if isinstance(memory, Panel):
+        _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
 
 
@@ -767,9 +854,13 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             result = write_stamp(result, stamp)
     except (EncodeError, LinkError) as error:
         raise ConfigError(str(error)) from error
-    if differences := _differences(
-        _comparable(data), _comparable(to_config(decode(result)))
-    ):
+    wanted = _comparable(data)
+    panel = wanted.get("panel")
+    if isinstance(memory, Panel) and isinstance(panel, dict) and "indicators" in panel:
+        # Checked when they were applied (some follow the button functions),
+        # and encode verified they were written.
+        panel["indicators"] = _indicators(memory.indicators)
+    if differences := _differences(wanted, _comparable(to_config(decode(result)))):
         msg = "can't write these (yet): " + ", ".join(differences)
         raise ConfigError(msg)
     return result

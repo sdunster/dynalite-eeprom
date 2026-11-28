@@ -13,6 +13,7 @@ Writable so far:
 
 - every device: the programming stamp;
 - relay controllers and panels: channel records' area and logical channel;
+- panels: each button indicator's mode, option byte and preset;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
   detector's settings and band limits (not the number of bands or their
@@ -24,11 +25,13 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Final
 
-from .container import STAMP_ADDRESS, STAMP_EPOCH
+from .container import STAMP_ADDRESS, STAMP_EPOCH, container_pointers
 from .devices import (
     CHANNEL_RECORD,
     CHANNEL_SLOT,
     CLOSED_LOOP_UNIT_MS,
+    INDICATOR_RECORD,
+    INDICATOR_SLOT,
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
     SENSOR_SETTINGS_SLOT,
@@ -130,6 +133,39 @@ def _put_channels(
         at = first + CHANNEL_RECORD * before.index + CHANNEL_AREA_OFFSET
         patch.uint(at, channel.area, 2, f"channel {before.index} area")
         patch.uint(at + 2, channel.channel, 2, f"channel {before.index} channel")
+
+
+def _put_indicators(
+    patch: _Patch, image: Image, memory: Panel, original: Panel
+) -> None:
+    """Write changed indicators' mode, option byte and preset.
+
+    The preset is in bytes 6 and 7, which are equal on every button but one;
+    a record where they differ can't have its preset changed.
+    """
+    section = original.sections.get(INDICATOR_SLOT)
+    if section is None:
+        return  # no records to write (a changed one fails verification)
+    first = container_pointers(image, section)[0] + 8
+    for indicator, before in zip(memory.indicators, original.indicators, strict=False):
+        at = first + INDICATOR_RECORD * (before.number - 1)
+        what = f"indicator {before.number}"
+        if indicator.mode != before.mode:
+            patch.uint(at + 1, indicator.mode, 1, f"{what} mode")
+        if indicator.option != before.option:
+            patch.uint(at + 5, indicator.option, 1, f"{what} option")
+        if indicator.preset != before.preset:
+            if before.raw[6] != before.raw[7]:
+                msg = f"{what}: can't change the preset: bytes 6 and 7 differ"
+                raise EncodeError(msg)
+            if indicator.preset is None:
+                value = BLANK
+            elif 1 <= indicator.preset <= BLANK:
+                value = indicator.preset - 1
+            else:
+                msg = f"{what} preset: {indicator.preset} isn't from 1 to {BLANK}"
+                raise EncodeError(msg)
+            patch.put(at + 6, bytes((value, value)))
 
 
 def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:
@@ -254,6 +290,8 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
         _put_stamp(patch, memory.stamp)
     if isinstance(memory, (RelayController, Panel)) and type(original) is type(memory):
         _put_channels(patch, memory, original)
+    if isinstance(memory, Panel) and isinstance(original, Panel):
+        _put_indicators(patch, image, memory, original)
     if isinstance(memory, Sensor) and isinstance(original, Sensor):
         _put_sensor(patch, memory, original)
     result = Image(bytes(patch.data))

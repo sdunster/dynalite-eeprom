@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 import yaml
@@ -361,8 +361,11 @@ def test_button_function_edit() -> None:
     image, data = _panel_document()
     _buttons(data)[0]["function"]["preset"] = 3  # type: ignore[index]
     result = compile_config(data, image)
-    assert [c.data for c in changes(image, result)] == [b"\x03"]
-    assert to_config(decode(result))["panel"]["buttons"][0]["function"]["preset"] == 3  # type: ignore[index]
+    # The preset in button 1's program, and its indicator follows it.
+    assert [c.data for c in changes(image, result)] == [b"\x03", b"\x02\x02"]
+    exported = to_config(decode(result))["panel"]
+    assert exported["buttons"][0]["function"]["preset"] == 3  # type: ignore[index]
+    assert exported["indicators"][0] == {"number": 1, "mode": 0x30, "preset": 3}  # type: ignore[index]
 
 
 def test_button_events_edit_moves_later_programs() -> None:
@@ -400,6 +403,10 @@ def test_events_that_equal_a_function_are_accepted() -> None:
             r"buttons\[0\]: can't point this button at area 5",
         ),
         (lambda b: b[0]["function"].update(name="Frob"), "unknown button function"),
+        (
+            lambda b: b[0]["function"].update(preset="x"),
+            "button 1 press: instruction 1: P: expected a number",
+        ),
         (
             lambda b: b[0].update(function=[1]),
             r"buttons\[0\].function: expected a mapping",
@@ -664,4 +671,126 @@ def test_retarget_refused_for_a_shared_record() -> None:
     function = _buttons(data)[1]["function"]
     function.update(lc=14, area=99)  # type: ignore[attr-defined]
     with pytest.raises(ConfigError, match="can't point this button at area 99"):
+        compile_config(data, image)
+
+
+INDICATORS: Final = 0x3218
+"""Where `_indicator_panel`'s indicator records start."""
+
+
+def _indicator_panel() -> MemoryBuilder:
+    builder = _paired_panel()
+    return builder.indicators(
+        0x3200,
+        [
+            bytes.fromhex("7f 30 11 00 fe ff 00 00"),
+            bytes.fromhex("7f 30 11 00 fe ff 01 01"),
+            bytes.fromhex("7f 3f 11 00 fe ff 00 02"),  # bytes 6 and 7 differ
+        ],
+    )
+
+
+def _indicator_bytes(image: Image, number: int) -> str:
+    start = INDICATORS + 8 * (number - 1)
+    return image.data[start : start + 8].hex(" ")
+
+
+@pytest.mark.parametrize(
+    ("function", "record"),
+    [
+        (
+            {"name": "TogglePreset", "on_preset": 2, "off_preset": 4, "fade": 0},
+            "7f 70 11 00 fe ff 03 03",
+        ),
+        (
+            {
+                "name": "OneTouchRampOnly",
+                "on_preset": 1,
+                "off_preset": 5,
+                "fade": 1,
+                "ramp_time": 5,
+                "min_level": "10%",
+                "max_level": "100%",
+            },
+            "7f 4f 11 00 fe 00 04 04",
+        ),
+        ({"name": "LocalTaskControl", "task": 1}, "7f ff 11 00 fe ff ff ff"),
+    ],
+)
+def test_indicator_follows_a_new_function(function: Data, record: str) -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    if function["name"] != "LocalTaskControl":
+        function = {**function, "area": 5, "lc": 14}
+    _buttons(data)[0]["function"] = function
+    result = compile_config(data, image)
+    assert _indicator_bytes(result, 1) == record
+    assert _indicator_bytes(result, 2) == _indicator_bytes(image, 2)
+
+
+def test_indicator_kept_when_the_function_keeps_its_preset() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    _buttons(data)[0]["function"]["fade"] = 5  # type: ignore[index]
+    result = compile_config(data, image)
+    assert result.data != image.data
+    assert _indicator_bytes(result, 1) == _indicator_bytes(image, 1)
+
+
+def test_indicator_kept_for_a_button_given_events() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    first = _buttons(data)[0]
+    del first["function"]
+    first["events"] = {"press": ["RecallPreset(LC=14, P=6, F=0)", "Null"]}
+    result = compile_config(data, image)
+    assert _indicator_bytes(result, 1) == _indicator_bytes(image, 1)
+
+
+def test_indicator_edit() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    data["panel"]["indicators"][1].update(mode=0x70, preset=None)  # type: ignore[index]
+    result = compile_config(data, image)
+    assert _indicator_bytes(result, 2) == "7f 70 11 00 fe ff ff ff"
+    exported = to_config(decode(result))["panel"]["indicators"][1]  # type: ignore[index]
+    assert exported == {"number": 2, "mode": 0x70, "preset": None}
+
+
+def test_indicator_edit_wins_over_a_new_function() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    _buttons(data)[0]["function"]["preset"] = 3  # type: ignore[index]
+    data["panel"]["indicators"][0]["preset"] = 6  # type: ignore[index]
+    result = compile_config(data, image)
+    assert _indicator_bytes(result, 1) == "7f 30 11 00 fe ff 05 05"
+
+
+def test_indicators_cant_be_left_out() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    del data["panel"]["indicators"]  # type: ignore[attr-defined]
+    with pytest.raises(ConfigError, match=r"panel.indicators \(missing\)"):
+        compile_config(data, image)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda i: i.pop(), "panel.indicators: expected a list of 3 indicators"),
+        (lambda i: i[0].update(number=2), r"indicators\[0\].number: expected 1"),
+        (lambda i: i[0].update(colour=1), r"indicators\[0\]: unknown keys colour"),
+        (lambda i: i[0].update(mode="x"), r"indicators\[0\].mode: expected a whole"),
+        (lambda i: i[0].update(mode=256), "indicator 1 mode: 256 doesn't fit"),
+        (lambda i: i[0].update(preset=0), "indicator 1 preset: 0 isn't from 1 to 255"),
+        (lambda i: i[2].update(preset=2), "indicator 3: can't change the preset"),
+    ],
+)
+def test_bad_indicator_edits(
+    edit: Callable[[list[Data]], object], message: str
+) -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    edit(data["panel"]["indicators"])  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
         compile_config(data, image)

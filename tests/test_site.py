@@ -27,7 +27,7 @@ from dynalite_eeprom import (
     decode,
     encode,
 )
-from dynalite_eeprom.config import compile_config, export, load
+from dynalite_eeprom.config import INDICATOR_DEFAULTS, compile_config, export, load
 from dynalite_eeprom.devices import button_records
 from dynalite_eeprom.functions import expand, recognise
 from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_text
@@ -316,3 +316,31 @@ def test_every_panel_pairs_its_button_records() -> None:
             ), (path, number)
             checked += 1
     assert checked
+
+
+def test_indicators_follow_the_button_functions() -> None:
+    dumps, _ = _site()
+    checked, different = 0, []
+    for path in sorted(dumps.values()):
+        memory = decode(Image.from_file(path))
+        if not isinstance(memory, Panel):
+            continue
+        for button, indicator in zip(memory.buttons, memory.indicators, strict=True):
+            settings = recognise(button, memory.channels)
+            if settings is None:
+                continue
+            mode, option, key = INDICATOR_DEFAULTS[str(settings["name"])]
+            preset = None if key is None else settings[key]
+            assert indicator.preset == preset, (path, button.number)
+            assert indicator.raw[6] == indicator.raw[7], (path, button.number)
+            if (indicator.mode, indicator.option) != (mode, option):
+                different.append((path.name[:6], button.number, indicator.raw.hex()))
+            checked += 1
+    assert checked > 100
+    # The ensuite's button 1 is a Custom function in System Builder that has
+    # the same programs as a toggle; the other two are toggles with option 0.
+    assert sorted(different) == [
+        ("fd-001", 2, "7f701100fe000303"),
+        ("fd-021", 1, "7f3f1100feff0000"),
+        ("fd-021", 6, "7e701100fe000303"),
+    ]
