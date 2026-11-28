@@ -195,5 +195,39 @@ class MemoryBuilder:
         self.put(table, pointers)
         return self
 
+    def sensor_settings(
+        self,
+        presets: list[tuple[int, int, bytes | None, bytes | None]],
+        *,
+        address: int = 0x0220,
+        led: int = 0xFC,
+        timeout: int = 120,
+        action_delay: int = 10,
+        resend_inhibit: int = 30,
+    ) -> MemoryBuilder:
+        """The sensor settings section in slot 4, with its per-preset table.
+
+        Each preset is (flags, timeout, on-motion program, on-no-motion
+        program); a None program is stored as 0xFFFF.
+        """
+        table = address + 0x20
+        code = table + 7 * len(presets)
+        for index, (flags, preset_timeout, motion, no_motion) in enumerate(presets):
+            record = bytes((flags,)) + preset_timeout.to_bytes(2)
+            for program in (motion, no_motion):
+                if program is None:
+                    record += b"\xff\xff"
+                    continue
+                record += code.to_bytes(2)
+                self.put(code, program)
+                code += len(program)
+            self.put(table + 7 * index, record)
+        self.section(address, LIST, b"", slot=4, size=code - address)
+        self.put(address + 3, bytes((led,)))
+        self.put(address + 8, timeout.to_bytes(2))
+        self.put(address + 0x10, b"\x01\xfc" + len(presets).to_bytes(2))
+        self.put(address + 0x18, bytes((action_delay, resend_inhibit)))
+        return self
+
     def image(self) -> Image:
         return Image(bytes(self.data))

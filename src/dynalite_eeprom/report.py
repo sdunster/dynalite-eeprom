@@ -252,12 +252,32 @@ def _panel(memory: Panel) -> list[str]:
 
 def _sensor(memory: Sensor) -> list[str]:
     led = {True: "on", False: "off", None: "unknown"}[memory.motion_led]
-    return [
+    lines = [
         f"motion area: {memory.motion_area}",
         f"no-motion timeout: {memory.no_motion_timeout_s} s",
+        f"action delay: {memory.action_delay_s} s",
+        f"resend inhibit: {memory.resend_inhibit_s} s",
         f"motion LED: {led}",
         f"light detector bands: {memory.light_detector_bands}",
     ]
+    for preset in memory.presets:
+        if not preset.enabled:
+            lines.append(f"preset {preset.preset}: disabled")
+            continue
+        timeout = "global" if preset.timeout_s is None else f"{preset.timeout_s} s"
+        lines.append(
+            f"preset {preset.preset}: flags 0x{preset.flags:02x}, timeout {timeout}"
+        )
+        for name, program in (
+            ("on motion", preset.on_motion),
+            ("on no motion", preset.on_no_motion),
+        ):
+            if program is None:
+                lines.append(f"  {name}: no action")
+                continue
+            lines.append(f"  {name}:")
+            lines.extend(_program(program, memory.channels, "    "))
+    return lines
 
 
 def _relay_controller(memory: RelayController) -> list[str]:

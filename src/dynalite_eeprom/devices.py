@@ -186,13 +186,41 @@ class Panel(DeviceMemory):
     listeners: list[Listener] = field(default_factory=list)
 
 
+@dataclass(frozen=True, slots=True)
+class SensorPreset:
+    """What a sensor does while its area is at one preset.
+
+    A 7-byte record: ``FLAGS TIMEOUT16 ON_MOTION16 ON_NO_MOTION16``, the
+    last two pointing at programs. Matched field by field against System
+    Builder's motion control table for one sensor.
+    """
+
+    preset: int
+    """Numbered from 1."""
+    enabled: bool
+    """Bit 0 of the flags clear. 0xFF (disabled) leaves the rest blank."""
+    flags: int
+    """Seen: 0xFF disabled, 0xFE enabled, 0xEE enabled with the on-motion
+    delay "Resend inhibit period" (so bit 4 clear may select it)."""
+    timeout_s: int | None
+    """This preset's no-motion timeout, or None to use the sensor's global
+    timeout (stored as 0xFFFF)."""
+    on_motion: list[Instruction] | None
+    on_no_motion: list[Instruction] | None
+    raw: bytes
+
+
 @dataclass(slots=True, kw_only=True)
 class Sensor(DeviceMemory):
     """A DUS360CR or DUS90CS sensor."""
 
     motion_area: int | None = None
     no_motion_timeout_s: int | None = None
+    """The global no-motion timeout."""
     motion_led: bool | None = None
+    action_delay_s: int | None = None
+    resend_inhibit_s: int | None = None
+    presets: list[SensorPreset] = field(default_factory=list)
     light_detector_bands: int | None = None
 
 
@@ -407,8 +435,36 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
     if (settings := memory.sections.get(SENSOR_SETTINGS_SLOT)) is not None:
         memory.motion_led = bool(image.u8(settings.address + 3) & MOTION_LED_BIT)
         memory.no_motion_timeout_s = image.u16(settings.address + 8)
+        memory.action_delay_s = image.u8(settings.address + 0x18)
+        memory.resend_inhibit_s = image.u8(settings.address + 0x19)
+        memory.presets = _read_sensor_presets(image, settings)
     if (light := memory.sections.get(LIGHT_DETECTOR_SLOT)) is not None:
         memory.light_detector_bands = image.u8(light.address + 0x32)
+
+
+def _program_at(image: Image, pointer: int, limit: int) -> list[Instruction] | None:
+    return None if pointer == NO_POINTER else disassemble(image, pointer, limit)
+
+
+def _read_sensor_presets(image: Image, settings: Section) -> list[SensorPreset]:
+    """Read the per-preset motion table: a count at +0x12, records at +0x20."""
+    count = image.u16(settings.address + 0x12)
+    presets = []
+    for index in range(count):
+        raw = image.read(settings.address + 0x20 + 7 * index, 7)
+        timeout = int.from_bytes(raw[1:3])
+        presets.append(
+            SensorPreset(
+                preset=index + 1,
+                enabled=not raw[0] & 1,
+                flags=raw[0],
+                timeout_s=None if timeout == NO_POINTER else timeout,
+                on_motion=_program_at(image, int.from_bytes(raw[3:5]), settings.end),
+                on_no_motion=_program_at(image, int.from_bytes(raw[5:7]), settings.end),
+                raw=raw,
+            )
+        )
+    return presets
 
 
 def _decode_sensor_safely(image: Image, memory: Sensor) -> None:

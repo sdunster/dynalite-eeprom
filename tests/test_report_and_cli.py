@@ -118,6 +118,15 @@ def test_render_sensor_relay_gateway_and_notes() -> None:
     assert "programmed: no stamp" in text
     assert "motion LED: on" in text
     assert "no-motion timeout: 300 s" in text
+    lines = text.splitlines()
+    assert "preset 1: disabled" in lines
+    assert "preset 3: flags 0xfe, timeout 30 s" in lines
+    assert (
+        "    0x025c  recall preset 3 on area 26 all channels, fade 5 s, join 0xff"
+        in lines
+    )
+    assert "  on motion: no action" in lines
+    assert "preset 4: flags 0xee, timeout global" in lines
     bare = render(decode(MemoryBuilder(device_code=0xB3, size=0x8000).image()))
     assert "motion LED: unknown" in bare
 

@@ -146,9 +146,18 @@ def test_text_skips_items_that_are_not_key_value() -> None:
 
 
 def sensor() -> MemoryBuilder:
+    """The deck sensor's motion table, as System Builder showed it."""
     builder = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000)
     builder.channels([(26, 0), (26, 0)])
-    builder.section(0x0220, 0x02, b"\xfc\x7f\xff\xff\xff\x01\x2c", slot=4)
+    builder.sensor_settings(
+        [
+            (0xFF, 0xFFFF, None, None),
+            (0xFE, 0xFFFF, None, recall(0, 3, 500) + END),
+            (0xFE, 30, None, recall(0, 4, 1000) + END),
+            (0xEE, 0xFFFF, recall(0, 2, 200) + END, None),
+        ],
+        timeout=300,
+    )
     builder.section(0x0600, DATA, b"\xff" * 0x2F + b"\x02", slot=5)
     return builder
 
@@ -160,6 +169,23 @@ def test_sensor() -> None:
     assert memory.motion_led is True
     assert memory.no_motion_timeout_s == 300
     assert memory.light_detector_bands == 2
+    assert (memory.action_delay_s, memory.resend_inhibit_s) == (10, 30)
+    off, medium, low, high = memory.presets
+    assert (off.preset, off.enabled, off.on_motion, off.on_no_motion) == (
+        1,
+        False,
+        None,
+        None,
+    )
+    assert (medium.enabled, medium.timeout_s, medium.on_motion) == (True, None, None)
+    assert medium.on_no_motion is not None
+    first = medium.on_no_motion[0]
+    assert isinstance(first, RecallPreset)
+    assert (first.preset, first.fade_ms, first.channel) == (3, 5000, 0)
+    assert low.timeout_s == 30
+    assert high.flags == 0xEE
+    assert high.on_motion is not None
+    assert high.on_no_motion is None
 
 
 def test_sensor_led_off_and_missing_sections() -> None:
