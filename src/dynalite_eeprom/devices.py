@@ -100,7 +100,9 @@ class Indicator:
     number: int
     mode: int
     """Byte 1. Seen: 0x30 recall preset, 0x70 toggle, 0x4F one-touch ramp,
-    0x3F custom, 0xFF task or none."""
+    0x3F custom, 0xFF task or none. On a panel, 0x30 lights the indicator
+    while the area is at `preset` and 0x70 while it isn't; 0x4F (with option
+    0x00) stayed lit throughout a test, so it may follow the channel level."""
     option: int
     """Byte 5. 0xFF, or 0x00 on every one-touch ramp button and two toggles;
     meaning unknown."""
