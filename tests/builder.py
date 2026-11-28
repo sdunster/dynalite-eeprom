@@ -153,7 +153,8 @@ class MemoryBuilder:
         self.put(sub, b"\x02" + (code - sub).to_bytes(2))
         self.put(sub + 0x10, b"\x01\xff" + len(programs).to_bytes(2))
         self.put(table, records)
-        return self.container(3, address, [sub], size=code - address)
+        # System Builder rounds the container up to 16 bytes.
+        return self.container(3, address, [sub], size=-(-(code - address) // 16) * 16)
 
     def indicators(self, address: int, records: list[bytes]) -> MemoryBuilder:
         sub = address + 0x10

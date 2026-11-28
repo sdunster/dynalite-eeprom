@@ -25,3 +25,10 @@
   as System Builder's `RecallUserPreset`, `TogglePreset`, `OneTouchRampOnly`
   or `LocalTaskControl` with its settings, only when `expand` gives back the
   button's exact programs.
+- Panel buttons are writable in the YAML configuration: a `function` or
+  `events` programs, and `flags`. `dynalite_eeprom.link.link_buttons` lays
+  the programs out as System Builder does and rewrites pointers and sizes;
+  every panel at the test site relinks to identical bytes. Programs that
+  branch to fixed addresses or hold undecoded bytes aren't moved.
+- A button program's undecoded bytes now stop where the next program
+  starts, rather than always showing 16 bytes.

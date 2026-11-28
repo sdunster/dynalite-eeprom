@@ -348,3 +348,93 @@ def test_cli_show_is_the_default(tmp_path: Path) -> None:
     out = io.StringIO()
     assert run([str(dump)], out, io.StringIO()) == EXIT_OK
     assert out.getvalue() == shown
+
+
+def _panel_document() -> tuple[Image, Data]:
+    image = _panel_with_everything().image()
+    return image, _document(image)
+
+
+def _buttons(data: Data) -> list[dict[str, object]]:
+    return data["panel"]["buttons"]  # type: ignore[index,no-any-return]
+
+
+def test_button_function_edit() -> None:
+    image, data = _panel_document()
+    _buttons(data)[0]["function"]["preset"] = 3  # type: ignore[index]
+    result = compile_config(data, image)
+    assert [c.data for c in changes(image, result)] == [b"\x03"]
+    assert to_config(decode(result))["panel"]["buttons"][0]["function"]["preset"] == 3  # type: ignore[index]
+
+
+def test_button_events_edit_moves_later_programs() -> None:
+    image, data = _panel_document()
+    first = _buttons(data)[0]
+    del first["function"]
+    first["events"] = {
+        "press": ["start: RecallPreset(LC=14, P=1, F=2)", "Delay(1)", "Jump(start)"]
+    }
+    first["flags"] = 0xF6
+    result = compile_config(data, image)
+    exported = to_config(decode(result))["panel"]["buttons"]  # type: ignore[index]
+    assert exported[0]["flags"] == 0xF6
+    assert exported[0]["events"]["press"][-1] == "Jump(L1)"
+    assert exported[1:] == _buttons(data)[1:]
+
+
+def test_events_that_equal_a_function_are_accepted() -> None:
+    image, data = _panel_document()
+    first = _buttons(data)[0]
+    del first["function"]
+    first["events"] = {"press": ["RecallPreset(LC=14, P=1, F=2)  // anything", "Null"]}
+    assert compile_config(data, image).data == image.data
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda b: b[0]["function"].update(area=99),
+            (
+                r"buttons\[0\].function: area 99 doesn't match logical channel 14 "
+                r"\(area 5\)"
+            ),
+        ),
+        (
+            lambda b: b[0]["function"].update(lc=99, area=5),
+            r"logical channel 99 \(no record\)",
+        ),
+        (lambda b: b[0]["function"].update(name="Frob"), "unknown button function"),
+        (
+            lambda b: b[0].update(function=[1]),
+            r"buttons\[0\].function: expected a mapping",
+        ),
+        (
+            lambda b: b[1].update(events=["Null"]),
+            r"buttons\[1\].events: expected a mapping",
+        ),
+        (
+            lambda b: b[1].update(events={"hold": "Null"}),
+            r"buttons\[1\].events.hold: expected a list of program lines",
+        ),
+        (lambda b: b[1].pop("events"), r"buttons\[1\].events: missing"),
+        (lambda b: b.pop(), "expected a list of 3 buttons"),
+        (
+            lambda b: b[1].update(events={"hold": ["Bogus"]}),
+            "button 2 hold: instruction 1: unknown instruction",
+        ),
+        (lambda b: b[0].update(label="Renamed"), r"can't write .*buttons\[0\].label"),
+    ],
+)
+def test_bad_button_edits(edit: Callable[[list[Data]], object], message: str) -> None:
+    image, data = _panel_document()
+    edit(_buttons(data))
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def test_function_without_an_area_is_fine() -> None:
+    image, data = _panel_document()
+    function = _buttons(data)[0]["function"]
+    del function["area"]  # type: ignore[attr-defined]
+    assert compile_config(data, image).data == image.data

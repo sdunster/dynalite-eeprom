@@ -29,6 +29,7 @@ from dynalite_eeprom import (
 )
 from dynalite_eeprom.config import compile_config, export, load
 from dynalite_eeprom.functions import expand, recognise
+from dynalite_eeprom.link import ButtonPrograms, link_buttons
 from dynalite_eeprom.syntax import assemble, format_program
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
@@ -249,3 +250,29 @@ def test_button_functions_match_the_export() -> None:
                 assert assemble(lines, program.address) == raw
             checked += 1
     assert checked
+
+
+def test_every_panel_relinks_to_the_same_bytes() -> None:
+    dumps, _ = _site()
+    panels = 0
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        memory = decode(image)
+        if not isinstance(memory, Panel):
+            continue
+        for as_functions in (False, True):
+            buttons = []
+            for button in memory.buttons:
+                settings = recognise(button, memory.channels) if as_functions else None
+                events = (
+                    expand(settings)
+                    if settings
+                    else {
+                        e.name: format_program(e.program, memory.channels)
+                        for e in button.events
+                    }
+                )
+                buttons.append(ButtonPrograms(button.flags, events))
+            assert link_buttons(image, buttons).data == image.data, path
+        panels += 1
+    assert panels

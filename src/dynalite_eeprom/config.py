@@ -36,9 +36,10 @@ from .devices import (
     Task,
     decode,
 )
-from .encode import EncodeError, encode
-from .functions import recognise
-from .syntax import format_program
+from .encode import EncodeError, encode, write_stamp
+from .functions import expand, recognise
+from .link import ButtonPrograms, LinkError, link_buttons
+from .syntax import ProgramSyntaxError, assemble, format_program
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -56,12 +57,13 @@ GLOBAL: Final = "global"
 """A sensor preset that uses the sensor's global no-motion timeout."""
 STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
-Writable now: sensor motion_led, no_motion_timeout_s, action_delay_s,
-resend_inhibit_s, each preset's timeout_s, and the light settings and band
-limits. Everything else is shown for reference: compiling refuses changes to
-it, and keeps the bytes it doesn't understand as they were. Programs are in
-System Builder's task syntax (see dynalite_eeprom.syntax); buttons set up
-with a System Builder function show it as `function`.\
+Writable now: panel buttons (flags, and a `function` or `events` programs),
+sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
+each preset's timeout_s, and the light settings and band limits. Everything
+else is shown for reference: compiling refuses changes to it, and keeps the
+bytes it doesn't understand as they were. Programs are in System Builder's
+task syntax (see dynalite_eeprom.syntax); a function's area must match its
+lc, the logical channel record it acts on.\
 """
 
 
@@ -429,13 +431,104 @@ def _differences(wanted: object, got: object, path: str = "") -> list[str]:
     return [] if wanted == got else [path]
 
 
+def _event_lines(events: object, where: str) -> dict[str, list[str]]:
+    if not isinstance(events, dict):
+        msg = f"{where}: expected a mapping of event names to programs"
+        raise ConfigError(msg)
+    result = {}
+    for name, lines in events.items():
+        if not (
+            isinstance(lines, list) and all(isinstance(line, str) for line in lines)
+        ):
+            msg = f"{where}.{name}: expected a list of program lines"
+            raise ConfigError(msg)
+        result[str(name)] = lines
+    return result
+
+
+def _function_lines(
+    settings: object, channels: Sequence[Channel], where: str
+) -> dict[str, list[str]]:
+    if not isinstance(settings, dict):
+        msg = f"{where}: expected a mapping"
+        raise ConfigError(msg)
+    lc = settings.get("lc")
+    if "area" in settings or "channel" in settings:
+        record = (
+            channels[lc] if isinstance(lc, int) and 0 <= lc < len(channels) else None
+        )
+        shown = (settings.get("area"), settings.get("channel", 0))
+        if record is None or shown != (record.area, record.channel):
+            actual = "no record" if record is None else f"area {record.area}"
+            msg = (
+                f"{where}: area {settings.get('area')} doesn't match logical "
+                f"channel {lc} ({actual}); change lc to retarget (choosing a "
+                "channel by area isn't supported yet)"
+            )
+            raise ConfigError(msg)
+    try:
+        return expand(settings)
+    except ProgramSyntaxError as error:
+        msg = f"{where}: {error}"
+        raise ConfigError(msg) from error
+
+
+def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
+    panel = _get(data, "panel", "")
+    buttons = _get(panel, "buttons", "panel")
+    if not isinstance(buttons, list) or len(buttons) != len(memory.buttons):
+        msg = f"panel.buttons: expected a list of {len(memory.buttons)} buttons"
+        raise ConfigError(msg)
+    result = []
+    for index, button in enumerate(buttons):
+        where = f"panel.buttons[{index}]"
+        flags = _int(button, "flags", where)
+        if isinstance(button, dict) and "function" in button:
+            events = _function_lines(
+                button["function"], memory.channels, f"{where}.function"
+            )
+        else:
+            events = _event_lines(_get(button, "events", where), f"{where}.events")
+        result.append(ButtonPrograms(flags=flags, events=events))
+    return result
+
+
+def _canonical_buttons(buttons: list[Data]) -> list[Data]:
+    """Buttons with their programs as assembled bytes, for comparing.
+
+    A function and the programs it expands to, or programs that differ only
+    in labels and comments, compare equal. Only called on buttons that have
+    already compiled, so they're well formed.
+    """
+    result = []
+    for button in buttons:
+        function = button.get("function")
+        events = expand(function) if isinstance(function, dict) else button["events"]
+        canonical = {k: v for k, v in button.items() if k not in {"function", "events"}}
+        canonical["programs"] = {
+            name: assemble(lines, 0).hex(" ")
+            for name, lines in events.items()  # type: ignore[attr-defined]
+        }
+        result.append(canonical)
+    return result
+
+
+def _comparable(data: Data) -> Data:
+    result = {k: v for k, v in data.items() if k != STAMP_KEY}
+    panel = result.get("panel")
+    if isinstance(panel, dict) and isinstance(panel.get("buttons"), list):
+        result["panel"] = {**panel, "buttons": _canonical_buttons(panel["buttons"])}
+    return result
+
+
 def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -> Image:
     """Return `image` with the configuration in `data` applied.
 
     `image` is the dump `data` was exported from. If anything changes and
     `stamp` is given, the programming stamp is set to it. Raises
     `ConfigError` if `data` is for another device, a value is the wrong
-    type or out of range, or something that can't be written was changed.
+    type or out of range, programs don't assemble or don't fit, or something
+    that can't be written was changed.
     """
     memory = decode(image)
     device = _get(data, "device", "")
@@ -451,15 +544,14 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         _apply_sensor(memory, data)
     try:
         result = encode(memory, image)
+        if isinstance(memory, Panel) and memory.buttons:
+            result = link_buttons(result, _button_programs(memory, data))
         if stamp is not None and result.data != image.data:
-            memory.stamp = stamp
-            result = encode(memory, image)
-    except EncodeError as error:
+            result = write_stamp(result, stamp)
+    except (EncodeError, LinkError) as error:
         raise ConfigError(str(error)) from error
-    got = to_config(decode(result))
-    wanted = {k: v for k, v in data.items() if k != STAMP_KEY}
     if differences := _differences(
-        wanted, {k: v for k, v in got.items() if k != STAMP_KEY}
+        _comparable(data), _comparable(to_config(decode(result)))
     ):
         msg = "can't write these (yet): " + ", ".join(differences)
         raise ConfigError(msg)

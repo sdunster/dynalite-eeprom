@@ -475,10 +475,13 @@ class _Assembler:
     def __init__(self, origin: int) -> None:
         self.origin = origin
         self.labels: dict[str, int] = {}
+        self.absolute = False
+        """Whether a branch or jump names an address rather than a label."""
 
     def target(self, text: str, *, resolve: bool) -> bytes:
         text = text.strip()
         if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", text):
+            self.absolute = True
             return _fits(int(text, 0), 2, "address")
         if not resolve:
             return b"\x00\x00"
@@ -550,6 +553,20 @@ def _parse_lines(lines: Sequence[str]) -> list[tuple[str | None, str]]:
     return parsed
 
 
+def position_dependent(lines: Sequence[str]) -> bool:
+    """Whether a program only works at the address it's at.
+
+    True when it branches or jumps to an address rather than a label, or
+    holds undecoded bytes (``Raw(…)``), which may contain addresses. Such a
+    program can't be moved. Raises `ProgramSyntaxError` like `assemble`.
+    """
+    assembler = _Assembler(0)
+    _run(assembler, _parse_lines(lines))
+    return assembler.absolute or any(
+        body.startswith("Raw(") for _, body in _parse_lines(lines)
+    )
+
+
 def assemble(lines: Sequence[str], origin: int) -> bytes:
     """Assemble program text placed at address `origin` into bytes.
 
@@ -557,9 +574,12 @@ def assemble(lines: Sequence[str], origin: int) -> bytes:
     text that isn't a known instruction, a value that doesn't fit, or an
     unknown or repeated label; the message names the line.
     """
-    parsed = _parse_lines(lines)
-    assembler = _Assembler(origin)
-    address = origin
+    return _run(_Assembler(origin), _parse_lines(lines))
+
+
+def _run(assembler: _Assembler, parsed: list[tuple[str | None, str]]) -> bytes:
+    """Assemble in two passes: find the labels, then encode."""
+    address = assembler.origin
     for index, (label, body) in enumerate(parsed, 1):
         if label is not None:
             if label in assembler.labels:

@@ -42,7 +42,7 @@ def panel() -> MemoryBuilder:
                 ramp(0x0F, 0xFE, 0x1F4) + END,
                 stop(0x0F) + END,
             ],
-            [lda_port(0x1A, 0x10) + branch(BNE, 0x21DD) + on + END + off + END],
+            [lda_port(0x1A, 0x10) + branch(BNE, 0x21DC) + on + END + off + END],
         ],
     )
     builder.indicators(

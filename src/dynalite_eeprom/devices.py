@@ -382,19 +382,35 @@ def _read_buttons(
 ) -> list[Button]:
     sub = container_pointers(image, section)[0]
     count = image.u16(sub + 0x12)
+    records = [
+        image.read(sub + 0x20 + index * BUTTON_RECORD, BUTTON_RECORD)
+        for index in range(count)
+    ]
+    # Programs are packed back to back, so each ends where the next starts
+    # (the last at the sub-section's end): that bounds undecoded bytes.
+    pointers = sorted(
+        {
+            int.from_bytes(record[1 + 2 * slot : 3 + 2 * slot])
+            for record in records
+            for slot in range(len(EVENT_NAMES))
+        }
+        - {NO_POINTER}
+    )
+    code_end = min(sub + image.u16(sub + 1), section.end)
     buttons = []
-    for index in range(count):
-        record = image.read(sub + 0x20 + index * BUTTON_RECORD, BUTTON_RECORD)
+    for index, record in enumerate(records):
         events = []
         for slot, name in enumerate(EVENT_NAMES):
             pointer = int.from_bytes(record[1 + 2 * slot : 3 + 2 * slot])
             if pointer == NO_POINTER:
                 continue
+            later = [p for p in pointers if p > pointer]
+            limit = later[0] if later else max(code_end, pointer + 1)
             events.append(
                 Event(
                     name=name,
                     address=pointer,
-                    program=disassemble(image, pointer, section.end),
+                    program=disassemble(image, pointer, min(limit, section.end)),
                 )
             )
         number = index + 1

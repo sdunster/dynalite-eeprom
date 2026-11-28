@@ -1,0 +1,181 @@
+"""Lay out panel button programs: assemble, pack, and rewrite pointers and sizes.
+
+The button section (directory slot 3) is a container with one sub-section:
+
+- container: ``80 SIZE16 00 01 SUB16``, then 0xFF up to the sub-section;
+- sub-section: ``02 SIZE16 fe``, then 0xFF; at +0x10 ``01 ff COUNT16``,
+  then 0xFF; at +0x20 one 9-byte record per button (a flag byte and four
+  16-bit program pointers, 0xFFFF for none);
+- the programs, straight after the records.
+
+System Builder packs the programs back to back in button order, and for
+each button in event order (press, short press, hold, release). The
+sub-section ends at the last program byte, and the container at the next
+multiple of 16 bytes after its start, padded with 0xFF. At the test site
+every panel's button section follows this exactly, so relinking unchanged
+programs gives back the same bytes.
+
+Past the container's end, up to the next section in the directory, is
+space System Builder leaves alone: when programs shrink it doesn't clear
+what was there, and when they grow it writes over it. The linker does the
+same, so a write only changes the bytes that differ.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final
+
+from .container import container_pointers
+from .devices import BUTTON_RECORD, BUTTON_SLOT, EVENT_NAMES, Panel, decode
+from .image import BLANK, NO_POINTER, DecodeError, Image
+from .syntax import ProgramSyntaxError, assemble, position_dependent
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+SECTION_ALIGNMENT: Final = 16
+RECORDS_OFFSET: Final = 0x20
+"""Where the button records start in the sub-section."""
+COUNT_OFFSET: Final = 0x12
+
+
+class LinkError(ValueError):
+    """Programs that can't be laid out in the button section."""
+
+
+@dataclass(frozen=True, slots=True)
+class ButtonPrograms:
+    """What one button should do: its flag byte and a program per event."""
+
+    flags: int
+    events: Mapping[str, Sequence[str]]
+    """Program text for each event that has one, by name (see
+    `EVENT_NAMES`)."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    container: int
+    sub: int
+    count: int
+    limit: int
+    """The next section's start: the button section must end by here."""
+
+    @property
+    def records(self) -> int:
+        return self.sub + RECORDS_OFFSET
+
+    @property
+    def code(self) -> int:
+        return self.records + BUTTON_RECORD * self.count
+
+
+def _layout(image: Image, memory: Panel) -> _Layout:
+    section = memory.sections.get(BUTTON_SLOT)
+    if section is None:
+        msg = "the panel has no button section"
+        raise LinkError(msg)
+    try:
+        pointers = container_pointers(image, section)
+    except DecodeError as error:
+        raise LinkError(str(error)) from error
+    if len(pointers) != 1:
+        msg = f"the button container has {len(pointers)} sub-sections, not 1"
+        raise LinkError(msg)
+    later = [s.address for s in memory.sections.values() if s.address > section.address]
+    return _Layout(
+        container=section.address,
+        sub=pointers[0],
+        count=image.u16(pointers[0] + COUNT_OFFSET),
+        limit=min(later, default=len(image)),
+    )
+
+
+def _old_addresses(memory: Panel) -> dict[tuple[int, str], int]:
+    return {
+        (button.number, event.name): event.address
+        for button in memory.buttons
+        for event in button.events
+    }
+
+
+def _place_button(
+    number: int,
+    button: ButtonPrograms,
+    address: int,
+    code: bytearray,
+    old: Mapping[tuple[int, str], int],
+) -> bytes:
+    """Assemble one button's programs onto `code`; return its record."""
+    if unknown := set(button.events) - set(EVENT_NAMES):
+        msg = f"button {number}: unknown event(s) {', '.join(sorted(unknown))}"
+        raise LinkError(msg)
+    if not 0 <= button.flags <= 0xFF:
+        msg = f"button {number}: flags {button.flags} don't fit in a byte"
+        raise LinkError(msg)
+    record = bytearray((button.flags,))
+    for name in EVENT_NAMES:
+        lines = button.events.get(name)
+        if lines is None:
+            record += NO_POINTER.to_bytes(2)
+            continue
+        try:
+            fixed = position_dependent(lines)
+            program = assemble(lines, address)
+        except ProgramSyntaxError as error:
+            msg = f"button {number} {name}: {error}"
+            raise LinkError(msg) from error
+        if fixed and old.get((number, name)) != address:
+            msg = (
+                f"button {number} {name}: its program branches to a fixed address "
+                "or has undecoded bytes, so it can't be moved; use labels, or "
+                "change only buttons after it"
+            )
+            raise LinkError(msg)
+        record += address.to_bytes(2)
+        code += program
+        address += len(program)
+    return bytes(record)
+
+
+def link_buttons(image: Image, buttons: Sequence[ButtonPrograms]) -> Image:
+    """Return `image` with the panel's button programs laid out anew.
+
+    `buttons` gives every button, in order. Raises `LinkError` if the
+    count is wrong, an event name is unknown, a program doesn't assemble,
+    the programs don't fit before the next section, or a program that only
+    works where it is (see `position_dependent`) would move.
+    """
+    memory = decode(image)
+    if not isinstance(memory, Panel):
+        msg = "only panels have button sections"
+        raise LinkError(msg)
+    layout = _layout(image, memory)
+    if len(buttons) != layout.count:
+        msg = f"the panel has {layout.count} buttons, not {len(buttons)}"
+        raise LinkError(msg)
+    old = _old_addresses(memory)
+    records = bytearray()
+    code = bytearray()
+    for number, button in enumerate(buttons, 1):
+        records += _place_button(number, button, layout.code + len(code), code, old)
+    sub_end = layout.code + len(code)
+    used = sub_end - layout.container
+    end = layout.container + -(-used // SECTION_ALIGNMENT) * SECTION_ALIGNMENT
+    if end > layout.limit:
+        room = layout.limit - layout.code
+        msg = (
+            f"the button programs need {len(code)} bytes, but only {room} fit "
+            f"before the next section at 0x{layout.limit:04x}"
+        )
+        raise LinkError(msg)
+    data = bytearray(image.data)
+    data[layout.records : layout.code] = records
+    data[layout.code : sub_end] = code
+    data[sub_end:end] = bytes((BLANK,)) * (end - sub_end)
+    data[layout.sub + 1 : layout.sub + 3] = (sub_end - layout.sub).to_bytes(2)
+    data[layout.container + 1 : layout.container + 3] = (
+        end - layout.container
+    ).to_bytes(2)
+    return Image(bytes(data))

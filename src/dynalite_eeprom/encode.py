@@ -227,6 +227,17 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     return result
 
 
+def write_stamp(image: Image, stamp: datetime | None) -> Image:
+    """Return `image` with its programming stamp set (None blanks it).
+
+    Raises `EncodeError` if `stamp` has no time zone, isn't a whole second,
+    or is outside what the stamp can hold.
+    """
+    patch = _Patch(image)
+    _put_stamp(patch, stamp)
+    return Image(bytes(patch.data))
+
+
 def changes(old: Image, new: Image) -> list[Change]:
     """Return the runs of bytes in `new` that differ from `old`."""
     if len(old) != len(new):

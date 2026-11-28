@@ -122,8 +122,18 @@ exactly the button's programs. At the test site that's every button System
 Builder's export gives one of these functions (154 buttons), with the
 export's settings.
 
-Programs and functions are read-only for now: changing their length means
-moving code and rewriting pointers, which comes next. Like the
+Panel buttons are writable: give each a `function`, or `events` with a
+program per event (press, short press, hold, release), and set `flags`.
+Compiling lays the programs out the way System Builder does (see
+`dynalite_eeprom.link`): back to back after the button table, in button and
+event order, with the pointers and section sizes rewritten, and the section
+padded to 16 bytes. Unchanged buttons give back the identical bytes (every
+panel at the test site), so a write changes only what differs, plus any
+programs that move. A program that branches to a fixed address instead of a
+label, or holds `Raw(…)` bytes, can't be moved. A function's `area` is for
+reading: it must match its `lc` (choosing a channel by area isn't supported
+yet). Button labels, indicators, tasks and sensor programs are still
+read-only. Like the
 dumps, the documents describe a real site: keep them out of public places.
 
 ## Editing
@@ -147,9 +157,10 @@ Nothing is rebuilt from scratch: bytes the decoder doesn't understand stay
 as read. `encode` decodes its result and raises `EncodeError` unless that
 gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
-every device, and on sensors the motion LED, the no-motion timeouts (global
-and per preset), the action delay, the resend inhibit period, and the light
-detector's settings and band limits. Unchanged memory encodes to the
+every device; panel buttons (through the YAML configuration); and on sensors
+the motion LED, the no-motion timeouts (global and per preset), the action
+delay, the resend inhibit period, and the light detector's settings and band
+limits. Unchanged memory encodes to the
 identical bytes for every device at the test site.
 
 This package doesn't write to devices. Check the result before sending it,
