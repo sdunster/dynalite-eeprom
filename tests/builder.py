@@ -229,5 +229,33 @@ class MemoryBuilder:
         self.put(address + 0x18, bytes((action_delay, resend_inhibit)))
         return self
 
+    def light_section(
+        self, bands: list[tuple[int, int, bytes | None]], address: int = 0x0600
+    ) -> MemoryBuilder:
+        """The light section in slot 5, laid out as the deck sensor's is.
+
+        Reporting 5-30 s / 16 lux; closed loop 17 s, 15 min, 16/16 steps;
+        open loop enabled, 17 s, with `bands` of (low, high, actions).
+        """
+        closed, open_loop = address + 0x20, address + 0x30
+        records = open_loop + 0x10
+        code = records + 6 * len(bands)
+        for index, (low, high, program) in enumerate(bands):
+            pointer = 0xFFFF
+            if program is not None:
+                pointer = code
+                self.put(code, program)
+                code += len(program)
+            record = low.to_bytes(2) + pointer.to_bytes(2) + high.to_bytes(2)
+            self.put(records + 6 * index, record)
+        self.section(address, DATA, b"", slot=5, size=code - address)
+        self.put(address + 0x0A, bytes.fromhex("05 1e 00 10"))
+        self.put(
+            address + 0x10, b"\x06\xfe" + closed.to_bytes(2) + open_loop.to_bytes(2)
+        )
+        self.put(closed, bytes.fromhex("fc 00 00 55 0f 0a 10 10"))
+        self.put(open_loop, b"\xfe" + len(bands).to_bytes(2) + (17000).to_bytes(2))
+        return self
+
     def image(self) -> Image:
         return Image(bytes(self.data))

@@ -10,6 +10,7 @@ from .devices import (
     Channel,
     DeviceMemory,
     Gateway,
+    LightDetector,
     Listener,
     Panel,
     RelayController,
@@ -258,8 +259,9 @@ def _sensor(memory: Sensor) -> list[str]:
         f"action delay: {memory.action_delay_s} s",
         f"resend inhibit: {memory.resend_inhibit_s} s",
         f"motion LED: {led}",
-        f"light detector bands: {memory.light_detector_bands}",
     ]
+    if memory.light is not None:
+        lines += _light(memory.light, memory.channels)
     for preset in memory.presets:
         if not preset.enabled:
             lines.append(f"preset {preset.preset}: disabled")
@@ -277,6 +279,28 @@ def _sensor(memory: Sensor) -> list[str]:
                 continue
             lines.append(f"  {name}:")
             lines.extend(_program(program, memory.channels, "    "))
+    return lines
+
+
+def _light(light: LightDetector, channels: Sequence[Channel]) -> list[str]:
+    reporting = (
+        f"light reporting: every {light.reporting_min_s}-{light.reporting_max_s} s,"
+        f" on a change of {light.reporting_delta_lux} lux"
+    )
+    closed = (
+        f"closed loop: update every {_seconds(light.closed_loop_update_ms)}, "
+        f"switch off after {light.switch_off_delay_min} min of daylight, "
+        f"steps down {light.decrement_steps} / up {light.increment_steps}"
+    )
+    state = "enabled" if light.open_loop_enabled else "disabled"
+    opened = (
+        f"open loop: {state}, update every {_seconds(light.open_loop_update_ms)}, "
+        f"{len(light.bands)} band(s)"
+    )
+    lines = [reporting, closed, opened]
+    for band in light.bands:
+        lines.append(f"  band {band.number}: {band.low_lux}-{band.high_lux} lux")
+        lines.extend(_program(band.actions or [], channels, "    "))
     return lines
 
 

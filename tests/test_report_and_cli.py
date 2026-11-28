@@ -120,6 +120,14 @@ def test_render_sensor_relay_gateway_and_notes() -> None:
     assert "no-motion timeout: 300 s" in text
     lines = text.splitlines()
     assert "preset 1: disabled" in lines
+    assert "light reporting: every 5-30 s, on a change of 16 lux" in lines
+    assert (
+        "closed loop: update every 17 s, switch off after 15 min of daylight, "
+        "steps down 16 / up 16"
+    ) in lines
+    assert "open loop: enabled, update every 17 s, 2 band(s)" in lines
+    assert "  band 0: 0-100 lux" in lines
+    assert "  band 1: 100-65535 lux" in lines
     assert "preset 3: flags 0xfe, timeout 30 s" in lines
     assert (
         "    0x025c  recall preset 3 on area 26 all channels, fade 5 s, join 0xff"

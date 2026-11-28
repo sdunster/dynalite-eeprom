@@ -210,6 +210,38 @@ class SensorPreset:
     raw: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class LightBand:
+    """An open-loop light band: what to do while the light level is in it."""
+
+    number: int
+    """Numbered from 0, as System Builder does."""
+    low_lux: int
+    high_lux: int
+    actions: list[Instruction] | None
+
+
+@dataclass(frozen=True, slots=True)
+class LightDetector:
+    """A sensor's light detector settings (the light section, slot 5).
+
+    Matched against System Builder's Light Control tabs for one sensor.
+    """
+
+    reporting_min_s: int
+    reporting_max_s: int
+    reporting_delta_lux: int
+    closed_loop_update_ms: int
+    """In 200 ms units in memory (85 = 17 s)."""
+    switch_off_delay_min: int
+    """"Daylight switch off delay"."""
+    decrement_steps: int
+    increment_steps: int
+    open_loop_enabled: bool
+    open_loop_update_ms: int
+    bands: list[LightBand]
+
+
 @dataclass(slots=True, kw_only=True)
 class Sensor(DeviceMemory):
     """A DUS360CR or DUS90CS sensor."""
@@ -221,7 +253,7 @@ class Sensor(DeviceMemory):
     action_delay_s: int | None = None
     resend_inhibit_s: int | None = None
     presets: list[SensorPreset] = field(default_factory=list)
-    light_detector_bands: int | None = None
+    light: LightDetector | None = None
 
 
 @dataclass(slots=True, kw_only=True)
@@ -439,7 +471,7 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
         memory.resend_inhibit_s = image.u8(settings.address + 0x19)
         memory.presets = _read_sensor_presets(image, settings)
     if (light := memory.sections.get(LIGHT_DETECTOR_SLOT)) is not None:
-        memory.light_detector_bands = image.u8(light.address + 0x32)
+        memory.light = _read_light_detector(image, light)
 
 
 def _program_at(image: Image, pointer: int, limit: int) -> list[Instruction] | None:
@@ -465,6 +497,47 @@ def _read_sensor_presets(image: Image, settings: Section) -> list[SensorPreset]:
             )
         )
     return presets
+
+
+CLOSED_LOOP_UNIT_MS: Final = 200
+BAND_RECORD: Final = 6
+
+
+def _read_light_detector(image: Image, section: Section) -> LightDetector:
+    """Read the light section: reporting at +0x0A, and two sub-sections.
+
+    The pointers at +0x12 and +0x14 lead to the closed-loop settings and the
+    open-loop settings, whose band records (``LOW16 ACTIONS16 HIGH16``)
+    start 0x10 after it.
+    """
+    base = section.address
+    closed = image.u16(base + 0x12)
+    open_loop = image.u16(base + 0x14)
+    count = image.u16(open_loop + 1)
+    bands = []
+    for index in range(count):
+        record = open_loop + 0x10 + BAND_RECORD * index
+        pointer = image.u16(record + 2)
+        bands.append(
+            LightBand(
+                number=index,
+                low_lux=image.u16(record),
+                high_lux=image.u16(record + 4),
+                actions=_program_at(image, pointer, section.end),
+            )
+        )
+    return LightDetector(
+        reporting_min_s=image.u8(base + 0x0A),
+        reporting_max_s=image.u8(base + 0x0B),
+        reporting_delta_lux=image.u16(base + 0x0C),
+        closed_loop_update_ms=image.u8(closed + 3) * CLOSED_LOOP_UNIT_MS,
+        switch_off_delay_min=image.u8(closed + 4),
+        decrement_steps=image.u8(closed + 6),
+        increment_steps=image.u8(closed + 7),
+        open_loop_enabled=not image.u8(open_loop) & 1,
+        open_loop_update_ms=image.u16(open_loop + 3),
+        bands=bands,
+    )
 
 
 def _decode_sensor_safely(image: Image, memory: Sensor) -> None:

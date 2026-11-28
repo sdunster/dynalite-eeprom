@@ -158,7 +158,12 @@ def sensor() -> MemoryBuilder:
         ],
         timeout=300,
     )
-    builder.section(0x0600, DATA, b"\xff" * 0x2F + b"\x02", slot=5)
+    builder.light_section(
+        [
+            (0, 100, bytes.fromhex("1c 1a ff 31 00 01 ff") + END),
+            (100, 0xFFFF, None),
+        ]
+    )
     return builder
 
 
@@ -168,7 +173,24 @@ def test_sensor() -> None:
     assert memory.motion_area == 26
     assert memory.motion_led is True
     assert memory.no_motion_timeout_s == 300
-    assert memory.light_detector_bands == 2
+    light = memory.light
+    assert light is not None
+    assert (
+        light.reporting_min_s,
+        light.reporting_max_s,
+        light.reporting_delta_lux,
+    ) == (
+        5,
+        30,
+        16,
+    )
+    assert (light.closed_loop_update_ms, light.switch_off_delay_min) == (17000, 15)
+    assert (light.decrement_steps, light.increment_steps) == (16, 16)
+    assert (light.open_loop_enabled, light.open_loop_update_ms) == (True, 17000)
+    dark, bright = light.bands
+    assert (dark.number, dark.low_lux, dark.high_lux) == (0, 0, 100)
+    assert dark.actions is not None
+    assert (bright.low_lux, bright.high_lux, bright.actions) == (100, 0xFFFF, None)
     assert (memory.action_delay_s, memory.resend_inhibit_s) == (10, 30)
     off, medium, low, high = memory.presets
     assert (off.preset, off.enabled, off.on_motion, off.on_no_motion) == (
@@ -196,7 +218,7 @@ def test_sensor_led_off_and_missing_sections() -> None:
     assert memory.motion_led is False
     bare = decode(MemoryBuilder(device_code=0xB3, size=0x8000).image())
     assert isinstance(bare, Sensor)
-    assert (bare.motion_area, bare.motion_led, bare.light_detector_bands) == (
+    assert (bare.motion_area, bare.motion_led, bare.light) == (
         None,
         None,
         None,

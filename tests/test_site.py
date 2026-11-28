@@ -85,6 +85,14 @@ def _check_sensor(memory: Sensor, export: ET.Element) -> int:
     assert memory.motion_area == _int(settings, "motion_detector_area")
     timeout = _int(settings, "motion_detector_no_motion_timeout")
     assert memory.no_motion_timeout_s == timeout
+    light = memory.light
+    assert light is not None
+    assert len(light.bands) == _int(settings, "light_detector_band_count")
+    # The export stores the closed-loop period in 200 ms units.
+    closed = _int(settings, "light_detector_closed_loop_update_period") * 200
+    assert light.closed_loop_update_ms == closed
+    opened = _int(settings, "light_detector_open_loop_update_period")
+    assert light.open_loop_update_ms == opened
     return 1
 
 
