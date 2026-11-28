@@ -78,8 +78,52 @@ dynalite-eeprom: can't write these (yet): name, sensor.presets[2].on_motion[0]
 ```
 
 When anything changes, compiling sets the programming stamp to now, as System
-Builder does on each write (`--keep-stamp` leaves it). Programs are shown as
-read-only text for now; a writable program syntax comes later. Like the
+Builder does on each write (`--keep-stamp` leaves it).
+
+### Programs and button functions
+
+Programs (button events, tasks, sensor actions) are written in System
+Builder's task syntax where it has one, with labels for branch targets:
+
+```yaml
+events:
+  hold:
+  - LDA ^26[LC14]  // area 2
+  - BNE L1
+  - RampToLevel(LC=14, L=100%, T=5)  // area 2
+  - Null
+  - 'L1: LDA ^42[LC14]  // area 2'
+  ...
+tasks:
+- number: 1
+  program:
+  - Preset(A=19, P=3, F=1.5)
+  - Delay(2.5)
+  - 'Null'
+```
+
+The text is lossless: `dynalite_eeprom.syntax.assemble` turns it back into
+exactly the bytes it came from. Instructions that act on the panel's own
+logical channels have no text form in System Builder, so they're this
+package's own: `RecallPreset(LC=…)`, `RampToLevel`, `StopFade`, and port
+reads such as `LDA ^26[LC14]`. Bytes the disassembler doesn't know are kept
+as `Raw(…)`.
+
+A button set up with one of System Builder's button functions is shown as
+that function instead of its programs:
+
+```yaml
+function: {name: TogglePreset, area: 144, on_preset: 1, off_preset: 4, fade: 0, lc: 16}
+```
+
+Known functions: `RecallUserPreset`, `TogglePreset`, `OneTouchRampOnly` and
+`LocalTaskControl`. A function is only shown when expanding it gives back
+exactly the button's programs. At the test site that's every button System
+Builder's export gives one of these functions (154 buttons), with the
+export's settings.
+
+Programs and functions are read-only for now: changing their length means
+moving code and rewriting pointers, which comes next. Like the
 dumps, the documents describe a real site: keep them out of public places.
 
 ## Editing

@@ -37,13 +37,14 @@ from .devices import (
     decode,
 )
 from .encode import EncodeError, encode
-from .report import describe
+from .functions import recognise
+from .syntax import format_program
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
 
-    from .devices import Channel
+    from .devices import Button, Channel
     from .image import Image
     from .program import Instruction
 
@@ -58,7 +59,9 @@ WRITABLE: Final = """\
 Writable now: sensor motion_led, no_motion_timeout_s, action_delay_s,
 resend_inhibit_s, each preset's timeout_s, and the light settings and band
 limits. Everything else is shown for reference: compiling refuses changes to
-it, and keeps the bytes it doesn't understand as they were.\
+it, and keeps the bytes it doesn't understand as they were. Programs are in
+System Builder's task syntax (see dynalite_eeprom.syntax); buttons set up
+with a System Builder function show it as `function`.\
 """
 
 
@@ -104,9 +107,22 @@ _Dumper.add_representer(Inline, _represent_inline)
 def _program(
     program: Sequence[Instruction] | None, channels: Sequence[Channel]
 ) -> list[str] | None:
-    if program is None:
-        return None
-    return [f"0x{i.address:04x}  {describe(i, channels)}" for i in program]
+    return None if program is None else format_program(program, channels)
+
+
+def _button(button: Button, channels: Sequence[Channel]) -> Data:
+    data: Data = {"number": button.number, "label": button.label}
+    data["flags"] = Hex(button.flags)
+    settings = recognise(button, channels)
+    if settings is not None:
+        if isinstance(join := settings.get("join"), int):
+            settings["join"] = Hex(join)
+        data["function"] = Inline(settings)
+    else:
+        data["events"] = {
+            event.name: _program(event.program, channels) for event in button.events
+        }
+    return data
 
 
 def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[Data]:
@@ -135,18 +151,7 @@ def _listeners(listeners: Sequence[Listener]) -> list[Data]:
 def _panel(memory: Panel) -> Data:
     channels = memory.channels
     return {
-        "buttons": [
-            {
-                "number": button.number,
-                "label": button.label,
-                "flags": Hex(button.flags),
-                "events": {
-                    event.name: _program(event.program, channels)
-                    for event in button.events
-                },
-            }
-            for button in memory.buttons
-        ],
+        "buttons": [_button(button, channels) for button in memory.buttons],
         "indicators": [
             {
                 "number": indicator.number,
@@ -280,7 +285,7 @@ def export(memory: DeviceMemory) -> str:
         Dumper=_Dumper,
         sort_keys=False,
         allow_unicode=True,
-        width=100,
+        width=130,
     )
     return "".join(f"# {line}\n" for line in comment) + body
 

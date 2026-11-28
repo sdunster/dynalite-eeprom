@@ -18,6 +18,7 @@ from dynalite_eeprom import (
     DeviceMemory,
     Gateway,
     Image,
+    Instruction,
     Panel,
     RecallPreset,
     RelayController,
@@ -27,6 +28,8 @@ from dynalite_eeprom import (
     encode,
 )
 from dynalite_eeprom.config import compile_config, export, load
+from dynalite_eeprom.functions import expand, recognise
+from dynalite_eeprom.syntax import assemble, format_program
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
 pytestmark = pytest.mark.skipif(not SITE, reason="DYNALITE_EEPROM_SITE isn't set")
@@ -161,3 +164,88 @@ def test_every_dump_exports_and_compiles_back() -> None:
         image = Image.from_file(path)
         document = load(export(decode(image)))
         assert compile_config(document, image).data == image.data, path
+
+
+def _programs(memory: DeviceMemory) -> list[list[Instruction]]:
+    match memory:
+        case Panel() | Gateway():
+            programs = [t.program for t in memory.tasks]
+            if isinstance(memory, Panel):
+                programs += [e.program for b in memory.buttons for e in b.events]
+            return programs
+        case Sensor():
+            programs = [
+                p for s in memory.presets for p in (s.on_motion, s.on_no_motion) if p
+            ]
+            if memory.light is not None:
+                programs += [b.actions for b in memory.light.bands if b.actions]
+            return programs
+    return []
+
+
+def test_every_program_round_trips_through_text() -> None:
+    dumps, _ = _site()
+    count = 0
+    for path in sorted(dumps.values()):
+        memory = decode(Image.from_file(path))
+        for program in _programs(memory):
+            lines = format_program(program, memory.channels)
+            raw = b"".join(i.raw for i in program)
+            assert assemble(lines, program[0].address) == raw, (path, lines)
+            count += 1
+    assert count
+
+
+# What each System Builder function's export attributes say, as our settings.
+_FUNCTION_SETTINGS = {
+    "RecallUserPresetFunction": lambda b: {
+        "name": "RecallUserPreset",
+        "preset": _int(b, "preset"),
+        "fade": _int(b, "fade") / 1000,
+    },
+    "TogglePresetFunction": lambda b: {
+        "name": "TogglePreset",
+        "on_preset": _int(b, "on_preset"),
+        "off_preset": _int(b, "off_preset"),
+        "fade": _int(b, "fade") / 1000,
+    },
+    "OneTouchRampOnlyFunction": lambda b: {
+        "name": "OneTouchRampOnly",
+        "on_preset": _int(b, "on_preset"),
+        "off_preset": _int(b, "off_preset"),
+        "fade": _int(b, "fade") / 1000,
+        "ramp_time": _int(b, "ramp_rate") / 1000,
+        "min_level": f"{_int(b, 'min_ramp_level')}%",
+    },
+    "LocalTaskControlFunction": lambda b: {
+        "name": "LocalTaskControl",
+        "task": _int(b, "task_number"),
+    },
+}
+
+
+def test_button_functions_match_the_export() -> None:
+    dumps, details = _site()
+    checked = 0
+    for key, path in sorted(dumps.items()):
+        memory = decode(Image.from_file(path))
+        if not isinstance(memory, Panel):
+            continue
+        for exported in details[key].iter("PanelButton"):
+            expected = _FUNCTION_SETTINGS.get(exported.get("function_name", ""))
+            if expected is None:
+                continue
+            button = memory.buttons[_int(exported, "button_index") - 1]
+            settings = recognise(button, memory.channels)
+            assert settings is not None, (path, button.number)
+            wanted = expected(exported)
+            assert {k: settings[k] for k in wanted} == wanted, (path, button.number)
+            if "lc" in settings:
+                assert settings["lc"] == _int(exported, "proxy_channel_index")
+                assert settings["area"] == _int(exported, "logical_area")
+            for event, lines in expand(settings).items():
+                (program,) = [e for e in button.events if e.name == event]
+                raw = b"".join(i.raw for i in program.program)
+                assert assemble(lines, program.address) == raw
+            checked += 1
+    assert checked

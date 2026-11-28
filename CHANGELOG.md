@@ -18,3 +18,10 @@
   applies an edited one to its dump, sets the stamp, and lists the changed
   bytes. Edits that can't be written yet are refused by path. The old
   `dynalite-eeprom FILE…` still works (now also `show`). Depends on PyYAML.
+- Programs as text in System Builder's task syntax, with labels
+  (`dynalite_eeprom.syntax`: `format_program`, and `assemble`, which gives
+  back the exact bytes). The YAML export uses it.
+- Button functions (`dynalite_eeprom.functions`): `recognise` shows a button
+  as System Builder's `RecallUserPreset`, `TogglePreset`, `OneTouchRampOnly`
+  or `LocalTaskControl` with its settings, only when `expand` gives back the
+  button's exact programs.

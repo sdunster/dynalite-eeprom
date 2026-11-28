@@ -20,7 +20,7 @@ from dynalite_eeprom.config import (
     to_config,
 )
 
-from .builder import DATA, END, MemoryBuilder
+from .builder import DATA, END, MemoryBuilder, recall
 from .test_devices import PACKET, panel, sensor
 
 if TYPE_CHECKING:
@@ -104,11 +104,24 @@ def test_export_shows_the_device() -> None:
     assert "- {index: 0, area: 1, channel: 0}" in text
     assert data["programmed"] == "2025-01-01T00:00:01+00:00"
     assert data["persistent"] == {0: {"value": 0xA5, "name": "index 0"}}
-    button = data["panel"]["buttons"][0]
-    assert button["label"] == "On"
-    assert button["events"]["press"][0].endswith(
-        "recall preset 1 on area 5 all channels, fade 2 s, join 0xff"
+    first, second = data["panel"]["buttons"][:2]
+    assert first["label"] == "On"
+    assert first["function"] == {
+        "name": "RecallUserPreset",
+        "area": 5,
+        "preset": 1,
+        "fade": 2,
+        "lc": 14,
+    }
+    assert (
+        "function: {name: RecallUserPreset, area: 5, preset: 1, fade: 2, lc: 14}"
+        in text
     )
+    assert second["events"] == {
+        "short press": ["RecallPreset(LC=15, P=2, F=1)  // area 5", "Null"],
+        "hold": ["RampToLevel(LC=15, L=100%, T=5)  // area 5", "Null"],
+        "release": ["StopFade(LC=15)  // area 5", "Null"],
+    }
     (task,) = data["panel"]["tasks"]
     assert (task["number"], task["name"]) == (1, "Bye")
     (listener,) = data["panel"]["listeners"]
@@ -118,6 +131,17 @@ def test_export_shows_the_device() -> None:
         "mask": 0x15,
         "pattern": "1c f1 0a 00 00 00 ff",
     }
+
+
+def test_export_function_with_a_join() -> None:
+    builder = MemoryBuilder()
+    builder.channels([(5, 0)])
+    builder.buttons(0x2000, [[recall(0, 1, 0, join=0x01) + END]])
+    text = export(decode(builder.image()))
+    assert (
+        "function: {name: RecallUserPreset, area: 5, preset: 1, fade: 0, "
+        "join: 0x01, lc: 0}" in text
+    )
 
 
 def test_export_sensor() -> None:

@@ -46,6 +46,8 @@ def branch(opcode: int, target: int) -> bytes:
 
 BRZ = 0x50
 BNE = 0x55
+AND_1 = bytes((0x40, 0x70, 0x01))
+"""``AND #1``."""
 
 
 END = b"\x00"
