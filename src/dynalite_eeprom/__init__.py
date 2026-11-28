@@ -23,9 +23,11 @@ from .devices import (
 from .image import DecodeError, Image
 from .program import (
     Branch,
+    Copy,
     Delay,
     End,
     Instruction,
+    Jump,
     Op,
     Operand,
     RampToLevel,
@@ -33,6 +35,7 @@ from .program import (
     RunLocalTask,
     SendPacket,
     StopFade,
+    TaskControl,
     Unknown,
     disassemble,
 )
@@ -42,6 +45,7 @@ __all__ = [
     "Branch",
     "Button",
     "Channel",
+    "Copy",
     "DecodeError",
     "Delay",
     "DeviceMemory",
@@ -52,6 +56,7 @@ __all__ = [
     "Image",
     "Indicator",
     "Instruction",
+    "Jump",
     "Op",
     "Operand",
     "Output",
@@ -65,6 +70,7 @@ __all__ = [
     "Sensor",
     "StopFade",
     "Task",
+    "TaskControl",
     "Unknown",
     "Unsupported",
     "decode",

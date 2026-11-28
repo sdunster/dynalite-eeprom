@@ -261,10 +261,12 @@ def _read_tasks(image: Image, section: Section, names: dict[str, str]) -> list[T
         if pointer == NO_POINTER:
             continue
         program = disassemble(image, pointer, section.end)
-        if len(program) == 1 and not program[0].raw.strip(b"\x00"):
-            continue  # an empty task: just the end byte
         number = index + 1
-        tasks.append(Task(number=number, name=names.get(f"T{number}"), program=program))
+        name = names.get(f"T{number}")
+        empty = len(program) == 1 and not program[0].raw.strip(b"\x00")
+        if empty and (name is None or name == f"Task {number}"):
+            continue  # an unused task: just the end byte, and the default name
+        tasks.append(Task(number=number, name=name, program=program))
     return tasks
 
 

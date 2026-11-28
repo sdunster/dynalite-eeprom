@@ -18,7 +18,15 @@ def panel() -> MemoryBuilder:
     builder = MemoryBuilder()
     builder.text(
         0x3A00,
-        {"APM1": "Primary Mode", "D": "Hall", "SN": "0", "SW1": "On", "SW2": ""},
+        {
+            "APM1": "Primary Mode",
+            "D": "Hall",
+            "SN": "0",
+            "SW1": "On",
+            "SW2": "",
+            "T4": "Start probe",
+            "T5": "Task 5",
+        },
         extra=[b"\x06\x00\x0d<Widgets/>"],
     )
     channels = [(1, 0)] * 14 + [(5, 0), (5, 0), (144, 0)]
@@ -44,7 +52,7 @@ def panel() -> MemoryBuilder:
             bytes.fromhex("7f ff 11 00 fe ff ff ff"),
         ],
     )
-    builder.tasks(11, 0x4400, [PACKET + END, b"\x00", None])
+    builder.tasks(11, 0x4400, [PACKET + END, b"\x00", None, b"\x00", b"\x00"])
     return builder
 
 
@@ -54,7 +62,8 @@ def test_panel() -> None:
     assert memory.name == "Hall"
     assert memory.text["SW1"] == "On"
     assert memory.stamp is not None
-    assert memory.other_text_sections == [(0x3A20 + 3 + 42 + 0x10, 0x0D)]
+    ((_, size),) = memory.other_text_sections
+    assert size == 0x0D
     assert [c.area for c in memory.channels[14:]] == [5, 5, 144]
     first, second, third = memory.buttons
     assert (first.number, first.label, first.flags) == (1, "On", 0xFE)
@@ -77,8 +86,11 @@ def test_panel() -> None:
         (1, 0x30, 1),
         (2, 0xFF, None),
     ]
-    (task,) = memory.tasks  # task 2 is empty and task 3 has no pointer
+    # Task 2 is empty, task 3 has no pointer, and task 5 is empty with its
+    # default name: all left out. Task 4 is empty but named, so it's kept.
+    task, named = memory.tasks
     assert (task.number, task.name) == (1, None)
+    assert (named.number, named.name, len(named.program)) == (4, "Start probe", 1)
     assert task.program[0] == SendPacket(
         address=task.program[0].address, raw=PACKET, packet=PACKET
     )

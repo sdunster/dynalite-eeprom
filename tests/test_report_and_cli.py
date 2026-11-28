@@ -65,6 +65,16 @@ def test_describe_packets() -> None:
     assert describe(SendPacket(address=0, raw=b"", packet=level)) == (
         "send 1c 13 80 81 ff 23 ff  (area 19 channel 2: 50%, fade 0.7 s, join 0xff)"
     )
+    for packet, text in [
+        ("1c 13 0a 17 00 00 ff", "area 19: Panic, fade 0.2 s"),
+        ("1c 13 00 66 00 00 ff", "area 19: SaveCurrentPreset"),
+        ("1c 13 ff 31 00 00 ff", "area 19: OccupancySuspend"),
+        ("1c 13 ff 11 00 01 ff", "area 19: PEResume"),
+    ]:
+        described = describe(
+            SendPacket(address=0, raw=b"", packet=bytes.fromhex(packet))
+        )
+        assert described == f"send {packet}  ({text})"
     physical = bytes.fromhex("5c dc 5a 10 01 00 00")
     assert describe(SendPacket(address=0, raw=b"", packet=physical)) == (
         "send 5c dc 5a 10 01 00 00"

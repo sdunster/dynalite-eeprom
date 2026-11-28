@@ -13,23 +13,36 @@ in System Builder compiled to exactly these bytes:
   CH, join JJ, fade in 10 ms units (button programs).
 - ``1f JJ 70 CH16 70 LV8 70 TIME24``: ramp channel CH to level LV.
 - ``21 JJ 70 CH16``: stop fading channel CH.
-- ``30`` LDA, ``31`` STA, ``38`` CMP, ``36`` INC: confirmed.
-  ``40`` AND: inferred from a button program.
-- ``50 60 ADDR16`` BRZ: confirmed. ``55`` BNE: inferred.
+- Accumulator instructions with an operand: ``30`` LDA, ``31`` STA,
+  ``32`` ADD, ``33`` SUB, ``38`` CMP, ``40`` AND, ``41`` OR, ``43`` XOR;
+  X register: ``70`` LDX, ``71`` STX, ``78`` CMPX. Confirmed.
+- Without an operand: ``36`` INC, ``37`` DEC, ``44`` SHL, ``45`` SHR,
+  ``46`` ROL, ``47`` ROR, ``74`` SWAP, ``76`` INCX, ``77`` DECX, ``79`` TAX,
+  ``7a`` TXA, ``63`` Yield. Confirmed.
+- ``5N 60 ADDR16`` branches: ``50`` BRZ, ``51`` BPL, ``52`` BMI, ``53``
+  BRC, ``54`` BRA, ``55`` BNE, ``56`` BCC. ``06 ADDR16`` Jump. Confirmed.
+- ``0c``/``0a``/``05`` and a 16-bit mask of tasks, low byte first (bit 0 =
+  task 1): StartTask, PauseTask, CancelTask (StopTask compiles to the
+  same). Confirmed.
+- ``65 SRC DST COUNT``: Copy. Confirmed for ``Copy @0,~0,7``.
 
-Operands of LDA, STA, CMP and AND have an addressing mode: ``70 NN`` is
-immediate (``#NN``), ``80+N`` is tilde memory ``~N``, and ``40 PP CH`` reads
-port PP of logical channel CH (inferred). In the channel instructions,
-``70`` starts a literal whose width depends on its role. Anything else ends
-the disassembly with `Unknown`.
+Operands have an addressing mode: ``70 NN`` is immediate (``#NN``),
+``80+N`` is tilde memory ``~N``, ``50+N`` is byte N of the message that
+started the task (``@N``), ``01 NN`` is persistent memory ``$NN`` (all
+confirmed), and ``40 PP CH`` reads port PP of logical channel CH (inferred).
+In the channel instructions, ``70`` starts a literal whose width depends on
+its role. Anything else ends the disassembly with `Unknown`.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from .image import DecodeError, Image
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 TIME_UNIT_MS: Final = 10
 """Fades and ramp times in channel instructions count in this many ms."""
@@ -38,11 +51,50 @@ DELAY_UNIT_MS: Final = 20
 LITERAL: Final = 0x70
 CODE_ADDRESS: Final = 0x60
 PORT: Final = 0x40
+PERSISTENT: Final = 0x01
 MEMORY: Final = range(0x80, 0xC0)
 """Tilde memory ``~0``-``~63``."""
-ACCUMULATOR_OPS: Final = {0x30: "LDA", 0x31: "STA", 0x38: "CMP", 0x40: "AND"}
-BRANCHES: Final = {0x50: "BRZ", 0x55: "BNE"}
-PLAIN_OPS: Final = {0x36: "INC"}
+MESSAGE: Final = range(0x50, 0x60)
+"""Bytes of the message that started the task, ``@0``-``@15``."""
+OPERAND_OPS: Final = {
+    0x30: "LDA",
+    0x31: "STA",
+    0x32: "ADD",
+    0x33: "SUB",
+    0x38: "CMP",
+    0x40: "AND",
+    0x41: "OR",
+    0x43: "XOR",
+    0x70: "LDX",
+    0x71: "STX",
+    0x78: "CMPX",
+}
+PLAIN_OPS: Final = {
+    0x36: "INC",
+    0x37: "DEC",
+    0x44: "SHL",
+    0x45: "SHR",
+    0x46: "ROL",
+    0x47: "ROR",
+    0x63: "Yield",
+    0x74: "SWAP",
+    0x76: "INCX",
+    0x77: "DECX",
+    0x79: "TAX",
+    0x7A: "TXA",
+}
+BRANCHES: Final = {
+    0x50: "BRZ",
+    0x51: "BPL",
+    0x52: "BMI",
+    0x53: "BRC",
+    0x54: "BRA",
+    0x55: "BNE",
+    0x56: "BCC",
+}
+TASK_OPS: Final = {0x0C: "StartTask", 0x0A: "PauseTask", 0x05: "CancelTask"}
+JUMP: Final = 0x06
+COPY: Final = 0x65
 LOGICAL_PACKET: Final = 0x1C
 PHYSICAL_PACKET: Final = 0x5C
 PACKET_LENGTH: Final = 7
@@ -99,9 +151,10 @@ class Operand:
     """An operand of LDA, STA, CMP or AND."""
 
     mode: str
-    """``immediate``, ``memory`` (tilde memory) or ``port``."""
+    """``immediate``, ``memory`` (tilde ``~N``), ``persistent`` (``$N``),
+    ``message`` (``@N``) or ``port``."""
     value: int
-    """The immediate value, the tilde memory number, or the port number."""
+    """The immediate value, the memory or byte number, or the port number."""
     channel: int | None = None
     """For a port: the logical channel it's read for."""
 
@@ -120,6 +173,31 @@ class Branch(Instruction):
 
     mnemonic: str
     target: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Jump(Instruction):
+    """Jump to a code address (``06``)."""
+
+    target: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskControl(Instruction):
+    """Start, pause or cancel some of this device's tasks."""
+
+    mnemonic: str
+    tasks: list[int]
+    """Task numbers, from 1."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Copy(Instruction):
+    """Copy `count` bytes from `source` to `destination` (``65``)."""
+
+    source: Operand
+    destination: Operand
+    count: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -184,6 +262,10 @@ def _operand(reader: _Reader) -> Operand:
         return Operand("immediate", reader.byte())
     if mode in MEMORY:
         return Operand("memory", mode - MEMORY.start)
+    if mode in MESSAGE:
+        return Operand("message", mode - MESSAGE.start)
+    if mode == PERSISTENT:
+        return Operand("persistent", reader.byte())
     if mode == PORT:
         port, channel = reader.take(2)
         return Operand("port", port, channel)
@@ -198,71 +280,136 @@ def _target(reader: _Reader) -> int:
     return int.from_bytes(reader.take(2))
 
 
-def _decode_one(  # noqa: PLR0911, C901 - one return per opcode
-    image: Image, address: int, limit: int
-) -> Instruction:
+def _end(reader: _Reader, _opcode: int) -> Instruction:
+    return End(address=reader.start, raw=reader.raw())
+
+
+def _recall(reader: _Reader, _opcode: int) -> Instruction:
+    join = reader.byte()
+    channel = reader.literal(2)
+    preset = reader.literal(2)
+    fade = reader.literal(3) * TIME_UNIT_MS
+    return RecallPreset(
+        address=reader.start,
+        raw=reader.raw(),
+        join=join,
+        channel=channel,
+        preset=preset,
+        fade_ms=fade,
+    )
+
+
+def _ramp(reader: _Reader, _opcode: int) -> Instruction:
+    join = reader.byte()
+    channel = reader.literal(2)
+    level = reader.literal(1)
+    time = reader.literal(3) * TIME_UNIT_MS
+    return RampToLevel(
+        address=reader.start,
+        raw=reader.raw(),
+        join=join,
+        channel=channel,
+        level=level,
+        time_ms=time,
+    )
+
+
+def _stop(reader: _Reader, _opcode: int) -> Instruction:
+    join = reader.byte()
+    channel = reader.literal(2)
+    return StopFade(address=reader.start, raw=reader.raw(), join=join, channel=channel)
+
+
+def _operand_op(reader: _Reader, opcode: int) -> Instruction:
+    operand = _operand(reader)
+    return Op(
+        address=reader.start,
+        raw=reader.raw(),
+        mnemonic=OPERAND_OPS[opcode],
+        operand=operand,
+    )
+
+
+def _plain_op(reader: _Reader, opcode: int) -> Instruction:
+    return Op(
+        address=reader.start, raw=reader.raw(), mnemonic=PLAIN_OPS[opcode], operand=None
+    )
+
+
+def _branch(reader: _Reader, opcode: int) -> Instruction:
+    target = _target(reader)
+    return Branch(
+        address=reader.start, raw=reader.raw(), mnemonic=BRANCHES[opcode], target=target
+    )
+
+
+def _jump(reader: _Reader, _opcode: int) -> Instruction:
+    target = int.from_bytes(reader.take(2))
+    return Jump(address=reader.start, raw=reader.raw(), target=target)
+
+
+def _task_control(reader: _Reader, opcode: int) -> Instruction:
+    mask = int.from_bytes(reader.take(2), "little")
+    tasks = [bit + 1 for bit in range(16) if mask >> bit & 1]
+    return TaskControl(
+        address=reader.start, raw=reader.raw(), mnemonic=TASK_OPS[opcode], tasks=tasks
+    )
+
+
+def _copy(reader: _Reader, _opcode: int) -> Instruction:
+    source = _operand(reader)
+    destination = _operand(reader)
+    count = reader.byte()
+    return Copy(
+        address=reader.start,
+        raw=reader.raw(),
+        source=source,
+        destination=destination,
+        count=count,
+    )
+
+
+def _delay(reader: _Reader, _opcode: int) -> Instruction:
+    ms = int.from_bytes(reader.take(2)) * DELAY_UNIT_MS
+    return Delay(address=reader.start, raw=reader.raw(), ms=ms)
+
+
+def _local_task(reader: _Reader, _opcode: int) -> Instruction:
+    task = reader.byte()
+    return RunLocalTask(address=reader.start, raw=reader.raw(), task=task)
+
+
+def _packet(reader: _Reader, _opcode: int) -> Instruction:
+    reader.take(PACKET_LENGTH - 1)
+    return SendPacket(address=reader.start, raw=reader.raw(), packet=reader.raw())
+
+
+_DECODERS: Final[dict[int, Callable[[_Reader, int], Instruction]]] = {
+    0x00: _end,
+    0x04: _delay,
+    JUMP: _jump,
+    0x16: _local_task,
+    0x1D: _recall,
+    0x1F: _ramp,
+    0x21: _stop,
+    COPY: _copy,
+    LOGICAL_PACKET: _packet,
+    PHYSICAL_PACKET: _packet,
+    **dict.fromkeys(OPERAND_OPS, _operand_op),
+    **dict.fromkeys(PLAIN_OPS, _plain_op),
+    **dict.fromkeys(BRANCHES, _branch),
+    **dict.fromkeys(TASK_OPS, _task_control),
+}
+
+
+def _decode_one(image: Image, address: int, limit: int) -> Instruction:
     reader = _Reader(image, address, limit)
     opcode = reader.byte()
-    if opcode == 0x00:
-        return End(address=address, raw=reader.raw())
-    if opcode == 0x1D:
-        join = reader.byte()
-        channel = reader.literal(2)
-        preset = reader.literal(2)
-        fade = reader.literal(3) * TIME_UNIT_MS
-        return RecallPreset(
-            address=address,
-            raw=reader.raw(),
-            join=join,
-            channel=channel,
-            preset=preset,
-            fade_ms=fade,
-        )
-    if opcode == 0x1F:
-        join = reader.byte()
-        channel = reader.literal(2)
-        level = reader.literal(1)
-        time = reader.literal(3) * TIME_UNIT_MS
-        return RampToLevel(
-            address=address,
-            raw=reader.raw(),
-            join=join,
-            channel=channel,
-            level=level,
-            time_ms=time,
-        )
-    if opcode == 0x21:
-        join = reader.byte()
-        channel = reader.literal(2)
-        return StopFade(address=address, raw=reader.raw(), join=join, channel=channel)
-    if opcode in ACCUMULATOR_OPS:
-        operand = _operand(reader)
-        return Op(
-            address=address,
-            raw=reader.raw(),
-            mnemonic=ACCUMULATOR_OPS[opcode],
-            operand=operand,
-        )
-    if opcode in PLAIN_OPS:
-        return Op(
-            address=address, raw=reader.raw(), mnemonic=PLAIN_OPS[opcode], operand=None
-        )
-    if opcode in BRANCHES:
-        target = _target(reader)
-        return Branch(
-            address=address, raw=reader.raw(), mnemonic=BRANCHES[opcode], target=target
-        )
-    if opcode == 0x04:
-        ms = int.from_bytes(reader.take(2)) * DELAY_UNIT_MS
-        return Delay(address=address, raw=reader.raw(), ms=ms)
-    if opcode == 0x16:
-        task = reader.byte()
-        return RunLocalTask(address=address, raw=reader.raw(), task=task)
-    if opcode in {LOGICAL_PACKET, PHYSICAL_PACKET}:
-        reader.take(PACKET_LENGTH - 1)
-        return SendPacket(address=address, raw=reader.raw(), packet=reader.raw())
-    msg = f"unknown opcode 0x{opcode:02x} at 0x{address:04x}"
-    raise DecodeError(msg)
+    decoder = _DECODERS.get(opcode)
+    if decoder is None:
+        msg = f"unknown opcode 0x{opcode:02x} at 0x{address:04x}"
+        raise DecodeError(msg)
+    return decoder(reader, opcode)
 
 
 def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
@@ -285,7 +432,7 @@ def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
             break
         program.append(instruction)
         address += len(instruction.raw)
-        if isinstance(instruction, Branch):
+        if isinstance(instruction, (Branch, Jump)):
             targets.add(instruction.target)
         if isinstance(instruction, End) and not any(t >= address for t in targets):
             break

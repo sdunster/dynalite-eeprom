@@ -1,8 +1,13 @@
+import pytest
+
 from dynalite_eeprom import (
     Branch,
+    Copy,
     Delay,
     End,
     Image,
+    Instruction,
+    Jump,
     Op,
     Operand,
     RampToLevel,
@@ -10,14 +15,16 @@ from dynalite_eeprom import (
     RunLocalTask,
     SendPacket,
     StopFade,
+    TaskControl,
     Unknown,
+    describe,
     disassemble,
 )
 
 from .builder import BNE, BRZ, END, branch, lda_port, ramp, recall, stop
 
 
-def run(code: bytes, start: int = 0, limit: int | None = None) -> list[object]:
+def run(code: bytes, start: int = 0, limit: int | None = None) -> list[Instruction]:
     image = Image(code + b"\xff" * 4)
     return list(disassemble(image, start, len(code) if limit is None else limit))
 
@@ -143,3 +150,76 @@ def test_instruction_past_the_limit_is_unknown() -> None:
 def test_stops_at_the_limit_without_an_end() -> None:
     program = run(b"\x16\x00", limit=2)
     assert program == [RunLocalTask(address=0, raw=b"\x16\x00", task=0)]
+
+
+# Round 2 of the 2026-11-28 probe: each task as System Builder compiled it,
+# with the source lines it came from.
+ROUND_2 = [
+    (
+        "30 70 01 32 70 02 33 70 03 40 70 04 41 70 05 43 70 06 37 46 47 44 45 00",
+        "LDA #1; ADD #2; SUB #3; AND #4; OR #5; XOR #6; DEC; ROL; ROR; SHL; SHR",
+    ),
+    (
+        "70 70 09 71 83 78 70 0a 76 77 79 7a 74 00",
+        "LDX #9; STX ~3; CMPX #10; INCX; DECX; TAX; TXA; SWAP",
+    ),
+    (
+        "30 01 00 31 01 ff 30 bb 31 ba 65 50 80 07 00",
+        "LDA $0; STA $255; LDA ~59; STA ~58; Copy @0, ~0, 7",
+    ),
+    (
+        "0c 01 00 0a 02 00 05 04 00 05 08 00 63 00",
+        "StartTask 1; PauseTask 2; CancelTask 3; CancelTask 4; Yield",
+    ),
+]
+
+
+@pytest.mark.parametrize(("code", "source"), ROUND_2)
+def test_round_2(code: str, source: str) -> None:
+    program = run(bytes.fromhex(code))
+    assert isinstance(program[-1], End)
+    assert "; ".join(describe(i) for i in program[:-1]) == source
+
+
+def test_branches_and_jump() -> None:
+    # LDA ~4 / BNE L1 / BRA L2 / L1: BMI L2 / BPL L2 / BRC L2 / BCC L2 /
+    # L2: Jump(L3) / L3: Null, compiled at 0x44fa; here moved to address 0.
+    code = bytes.fromhex(
+        "30 84 55 60 00 0a 54 60 00 1a 52 60 00 1a 51 60 00 1a 53 60 00 1a "
+        "56 60 00 1a 06 00 1d 00"
+    )
+    program = run(code)
+    assert [describe(i) for i in program] == [
+        "LDA ~4",
+        "BNE 0x000a",
+        "BRA 0x001a",
+        "BMI 0x001a",
+        "BPL 0x001a",
+        "BRC 0x001a",
+        "BCC 0x001a",
+        "Jump 0x001d",
+        "end",
+    ]
+    assert isinstance(program[7], Jump)
+
+
+def test_task_mask_with_no_tasks() -> None:
+    (control, _) = run(bytes.fromhex("0c 00 00 00"))
+    assert control == TaskControl(
+        address=0, raw=bytes.fromhex("0c 00 00"), mnemonic="StartTask", tasks=[]
+    )
+    assert describe(control) == "StartTask none"
+    (wide, _) = run(bytes.fromhex("0c 01 80 00"))
+    assert isinstance(wide, TaskControl)
+    assert wide.tasks == [1, 16]
+
+
+def test_copy() -> None:
+    (copy, _) = run(bytes.fromhex("65 50 80 07 00"))
+    assert copy == Copy(
+        address=0,
+        raw=bytes.fromhex("65 50 80 07"),
+        source=Operand("message", 0),
+        destination=Operand("memory", 0),
+        count=7,
+    )

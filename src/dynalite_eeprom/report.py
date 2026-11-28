@@ -17,9 +17,11 @@ from .devices import (
 )
 from .program import (
     Branch,
+    Copy,
     Delay,
     End,
     Instruction,
+    Jump,
     Op,
     Operand,
     RampToLevel,
@@ -27,6 +29,7 @@ from .program import (
     RunLocalTask,
     SendPacket,
     StopFade,
+    TaskControl,
     Unknown,
 )
 
@@ -36,6 +39,21 @@ if TYPE_CHECKING:
 FULL_LEVEL: Final = 0xFE
 _PACKET_PRESET_OPCODES: Final = {0x00: 1, 0x01: 2, 0x02: 3, 0x03: 4, 0x0A: 5, 0x0B: 6}
 _PACKET_PRESET_OPCODES.update({0x0C: 7, 0x0D: 8})
+_AREA_COMMANDS: Final = {
+    # System Builder's task commands, from what they compiled to.
+    0x04: "Off",
+    0x05: "Down",
+    0x06: "Up",
+    0x0F: "ResetPreset",
+    0x17: "Panic",
+    0x18: "UnPanic",
+    0x63: "request preset",
+    0x64: "PresetOffset",
+    0x66: "SaveCurrentPreset",
+    0x67: "RestoreSavedPreset",
+}
+_FADED_COMMANDS: Final = frozenset({0x04, 0x05, 0x06, 0x0F, 0x17, 0x18})
+_SUSPEND_RESUME: Final = {0x11: "PE", 0x31: "Occupancy"}
 
 
 def _seconds(ms: int) -> str:
@@ -56,6 +74,10 @@ def _operand(operand: Operand, channels: Sequence[Channel]) -> str:
             return f"#{operand.value}"
         case "memory":
             return f"~{operand.value}"
+        case "persistent":
+            return f"${operand.value}"
+        case "message":
+            return f"@{operand.value}"
     channel = operand.channel if operand.channel is not None else -1
     return f"port 0x{operand.value:02x} of {_target(channels, channel)}"
 
@@ -73,6 +95,13 @@ def _packet(packet: bytes) -> str:
             f"{text}  (area {area} channel {channel}: {percent}%, "
             f"fade {_seconds(bank * 20)}, join 0x{join:02x})"
         )
+    if sync == 0x1C and opcode in _SUSPEND_RESUME:
+        action = "Resume" if bank else "Suspend"
+        return f"{text}  (area {area}: {_SUSPEND_RESUME[opcode]}{action})"
+    if sync == 0x1C and opcode in _AREA_COMMANDS:
+        faded = opcode in _FADED_COMMANDS
+        fade_text = f", fade {_seconds(data1 * 20)}" if faded else ""
+        return f"{text}  (area {area}: {_AREA_COMMANDS[opcode]}{fade_text})"
     if sync == 0x1C and opcode in _PACKET_PRESET_OPCODES:
         preset = _PACKET_PRESET_OPCODES[opcode] + 8 * bank
         fade = (data1 + (data2 << 8)) * 20
@@ -83,13 +112,11 @@ def _packet(packet: bytes) -> str:
     return text
 
 
-def describe(  # noqa: PLR0911, C901 - one case per kind of instruction
-    instruction: Instruction, channels: Sequence[Channel] = ()
-) -> str:
-    """Describe one instruction, resolving channel numbers through `channels`."""
+def _describe_channel_op(
+    instruction: Instruction, channels: Sequence[Channel]
+) -> str | None:
+    """Describe the instructions that act on the device's logical channels."""
     match instruction:
-        case End():
-            return "end"
         case RecallPreset(join=join, channel=channel, preset=preset, fade_ms=fade):
             return (
                 f"recall preset {preset} on {_target(channels, channel)}, "
@@ -103,16 +130,44 @@ def describe(  # noqa: PLR0911, C901 - one case per kind of instruction
             )
         case StopFade(join=join, channel=channel):
             return f"stop fade on {_target(channels, channel)}, join 0x{join:02x}"
+    return None
+
+
+def _describe_control(instruction: Instruction) -> str | None:
+    """Describe flow and task control."""
+    match instruction:
+        case Branch(mnemonic=mnemonic, target=target):
+            return f"{mnemonic} 0x{target:04x}"
+        case Jump(target=target):
+            return f"Jump 0x{target:04x}"
+        case RunLocalTask(task=task):
+            return f"run local task {task + 1}"
+        case TaskControl(mnemonic=mnemonic, tasks=tasks):
+            return f"{mnemonic} {', '.join(str(t) for t in tasks) or 'none'}"
+    return None
+
+
+def describe(  # noqa: PLR0911 - one return per kind of instruction
+    instruction: Instruction, channels: Sequence[Channel] = ()
+) -> str:
+    """Describe one instruction, resolving channel numbers through `channels`."""
+    text = _describe_channel_op(instruction, channels) or _describe_control(instruction)
+    if text is not None:
+        return text
+    match instruction:
+        case End():
+            return "end"
+        case Delay(ms=ms):
+            return f"delay {_seconds(ms)}"
         case Op(mnemonic=mnemonic, operand=None):
             return mnemonic
         case Op(mnemonic=mnemonic, operand=Operand() as operand):
             return f"{mnemonic} {_operand(operand, channels)}"
-        case Branch(mnemonic=mnemonic, target=target):
-            return f"{mnemonic} 0x{target:04x}"
-        case Delay(ms=ms):
-            return f"delay {_seconds(ms)}"
-        case RunLocalTask(task=task):
-            return f"run local task {task + 1}"
+        case Copy(source=source, destination=destination, count=count):
+            return (
+                f"Copy {_operand(source, channels)}, "
+                f"{_operand(destination, channels)}, {count}"
+            )
         case SendPacket(packet=packet):
             return f"send {_packet(packet)}"
         case Unknown(raw=raw):
