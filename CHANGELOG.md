@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-11-28)
+
+First release: decode DyNet device memory dumps, show them as YAML, and
+compile edited YAML back into a memory image to write with `dynet write`.
 
 - First version: decodes the shared container format (header, programming
   stamp, section directory, text), Antumbra panel buttons (programs per

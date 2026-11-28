@@ -16,6 +16,16 @@ Builder's export of the same site. Every decoded field matched that export
 firmware may differ. Anything not decoded is left out or kept as raw bytes,
 never guessed.
 
+## Install
+
+```console
+$ pipx install dynalite-eeprom      # or: uv tool install dynalite-eeprom
+```
+
+It needs Python 3.13 or later. To read and write devices, also install
+[dynet-cli](https://github.com/sdunster/dynet-cli) (`dynet dump`,
+`dynet write`).
+
 ## Use
 
 ```console
