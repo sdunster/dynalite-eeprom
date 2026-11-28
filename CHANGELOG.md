@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-11-28)
 
 - Names are writable in the YAML configuration: the device `name`, button
   `label`s, task `name`s, and the other `text` keys. `text` now shows only
