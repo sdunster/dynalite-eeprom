@@ -28,6 +28,7 @@ from dynalite_eeprom import (
     encode,
 )
 from dynalite_eeprom.config import compile_config, export, load
+from dynalite_eeprom.devices import button_records
 from dynalite_eeprom.functions import expand, recognise
 from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_text
 from dynalite_eeprom.syntax import assemble, format_program
@@ -292,3 +293,26 @@ def test_every_text_section_relinks_to_the_same_bytes() -> None:
         assert linked.data == image.data, path
         relinked += 1
     assert relinked
+
+
+def test_every_panel_pairs_its_button_records() -> None:
+    """Button n's target is in records 13+n and 109+n, matching the export."""
+    dumps, details = _site()
+    checked = 0
+    for key, path in sorted(dumps.items()):
+        memory = decode(Image.from_file(path))
+        if not isinstance(memory, Panel):
+            continue
+        records = button_records(memory)
+        assert records is not None, path
+        for exported in details[key].iter("PanelButton"):
+            number = _int(exported, "button_index")
+            record, _ = records[number]
+            assert record == _int(exported, "proxy_channel_index"), path
+            target = memory.channels[record]
+            assert (target.area, target.channel) == (
+                _int(exported, "logical_area"),
+                _int(exported, "logical_channel"),
+            ), (path, number)
+            checked += 1
+    assert checked

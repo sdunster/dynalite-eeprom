@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Panel buttons can be pointed at another area: change the `area` (and
+  `channel`) in a button's `function`, or at the button's level for a
+  button with programs. Both of the button's channel records (13 + n and
+  109 + n) are written, as System Builder does. `channels` no longer lists
+  those records. The area no longer has to match the old one.
+
 - Relay controller outputs' `area` and `channel` are writable in the YAML
   configuration. Outputs no longer show `area_name` (it's the text's
   `A<area>` key, shown and edited in `text`), and `channels` lists only the

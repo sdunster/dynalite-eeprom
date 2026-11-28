@@ -141,9 +141,15 @@ event order, with the pointers and section sizes rewritten, and the section
 padded to 16 bytes. Unchanged buttons give back the identical bytes (every
 panel at the test site), so a write changes only what differs, plus any
 programs that move. A program that branches to a fixed address instead of a
-label, or holds `Raw(…)` bytes, can't be moved. A function's `area` is for
-reading: it must match its `lc` (choosing a channel by area isn't supported
-yet).
+label, or holds `Raw(…)` bytes, can't be moved.
+
+A button's target is writable: the `area` (and `channel`, if not all
+channels) in its `function`, or at the button's own level for a button with
+programs (which reach it as `LC<n>`). Each button has its own channel
+record, and System Builder keeps a second copy of it (button n uses records
+13 + n and 109 + n on every panel at the test site); compiling writes both,
+and refuses on a panel where they don't pair. `channels` doesn't list those
+records, since the buttons show them.
 
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)
 and program, and unlisted tasks are left empty. They're laid out as System

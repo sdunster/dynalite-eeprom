@@ -12,7 +12,7 @@ what a write to a device needs to send.
 Writable so far:
 
 - every device: the programming stamp;
-- relay controllers: each output's area and logical channel;
+- relay controllers and panels: channel records' area and logical channel;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
   detector's settings and band limits (not the number of bands or their
@@ -34,6 +34,7 @@ from .devices import (
     SENSOR_SETTINGS_SLOT,
     DeviceMemory,
     LightDetector,
+    Panel,
     RelayController,
     Sensor,
     SensorPreset,
@@ -108,15 +109,20 @@ CHANNEL_AREA_OFFSET: Final = 5
 """Area, then logical channel, both 16-bit, from this byte of a record."""
 
 
-def _put_relay_channels(
-    patch: _Patch, memory: RelayController, original: RelayController
+def _put_channels(
+    patch: _Patch,
+    memory: RelayController | Panel,
+    original: RelayController | Panel,
 ) -> None:
-    """Write each output's area and logical channel into its channel record.
+    """Write changed channel records' area and logical channel.
 
-    Only those four bytes of a record are written; the rest (including the
-    "duplicate" flag in byte 4) stay as read.
+    Relay controllers' records are their outputs; panels' are what buttons
+    act on. Only those four bytes of a record are written; the rest (such as
+    a relay's "duplicate" flag, or a panel's state byte) stay as read.
     """
-    section = original.sections[CHANNEL_SLOT]
+    section = original.sections.get(CHANNEL_SLOT)
+    if section is None:
+        return  # no records to write (a changed one fails verification)
     first = section.address + CHANNEL_RECORDS_OFFSET
     for channel, before in zip(memory.channels, original.channels, strict=False):
         if (channel.area, channel.channel) == (before.area, before.channel):
@@ -246,8 +252,8 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     patch = _Patch(image)
     if memory.stamp != original.stamp:
         _put_stamp(patch, memory.stamp)
-    if isinstance(memory, RelayController) and isinstance(original, RelayController):
-        _put_relay_channels(patch, memory, original)
+    if isinstance(memory, (RelayController, Panel)) and type(original) is type(memory):
+        _put_channels(patch, memory, original)
     if isinstance(memory, Sensor) and isinstance(original, Sensor):
         _put_sensor(patch, memory, original)
     result = Image(bytes(patch.data))

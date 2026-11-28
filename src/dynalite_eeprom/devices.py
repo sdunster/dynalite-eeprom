@@ -459,6 +459,34 @@ def _attempt(memory: DeviceMemory, what: str, read: Callable[[], object]) -> Non
         memory.notes.append(f"{what}: {err}")
 
 
+BUTTON_RECORD_BASE: Final = 13
+"""Button n acts on channel record 13 + n (System Builder's proxy channel)."""
+BUTTON_MIRROR_BASE: Final = 109
+"""…and the same area and channel are kept in record 109 + n."""
+
+
+def button_records(memory: Panel) -> dict[int, tuple[int, int]] | None:
+    """Return each button's two channel records, or None if they don't pair.
+
+    On every panel at the test site, button n's area and logical channel
+    are in records 13 + n and 109 + n, and System Builder keeps both the
+    same. Returns {button number: (record, mirror)} when that holds for
+    every button, otherwise None (the layout isn't the one this knows).
+    """
+    records = {}
+    channels = memory.channels
+    for button in memory.buttons:
+        record = BUTTON_RECORD_BASE + button.number
+        mirror = BUTTON_MIRROR_BASE + button.number
+        if mirror >= len(channels):
+            return None
+        first, second = channels[record], channels[mirror]
+        if (first.area, first.channel) != (second.area, second.channel):
+            return None
+        records[button.number] = (record, mirror)
+    return records
+
+
 def _decode_panel(image: Image, memory: Panel) -> None:
     sections = memory.sections
     if (section := sections.get(BUTTON_SLOT)) is not None:

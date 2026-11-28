@@ -8,6 +8,7 @@ from dynalite_eeprom import (
     Unsupported,
     decode,
 )
+from dynalite_eeprom.devices import button_records
 
 from .builder import BNE, DATA, END, MemoryBuilder, branch, lda_port, ramp, recall, stop
 
@@ -334,3 +335,9 @@ def test_gateway_listeners() -> None:
     assert isinstance(memory, Gateway)
     (listener,) = memory.listeners
     assert listener.matches == [0x5C, 0xEE, 0x07, 0x10, None, None, None]
+
+
+def test_button_records() -> None:
+    memory = decode(panel().image())  # 17 records: too few for the mirrors
+    assert isinstance(memory, Panel)
+    assert button_records(memory) is None

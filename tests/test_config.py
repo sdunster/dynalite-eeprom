@@ -393,14 +393,11 @@ def test_events_that_equal_a_function_are_accepted() -> None:
     [
         (
             lambda b: b[0]["function"].update(area=99),
-            (
-                r"buttons\[0\].function: area 99 doesn't match logical channel 14 "
-                r"\(area 5\)"
-            ),
+            r"buttons\[0\]: can't point this button at area 99: its channel records",
         ),
         (
             lambda b: b[0]["function"].update(lc=99, area=5),
-            r"logical channel 99 \(no record\)",
+            r"buttons\[0\]: can't point this button at area 5",
         ),
         (lambda b: b[0]["function"].update(name="Frob"), "unknown button function"),
         (
@@ -417,6 +414,7 @@ def test_events_that_equal_a_function_are_accepted() -> None:
         ),
         (lambda b: b[1].pop("events"), r"buttons\[1\].events: missing"),
         (lambda b: b.pop(), "expected a list of 3 buttons"),
+        (lambda b: b.__setitem__(0, "x"), r"buttons\[0\].flags: missing"),
         (
             lambda b: b[1].update(events={"hold": ["Bogus"]}),
             "button 2 hold: instruction 1: unknown instruction",
@@ -592,4 +590,78 @@ def test_bad_relay_edits(edit: Callable[[list[Data]], object], message: str) -> 
     data = _document(image)
     edit(data["relay_controller"]["outputs"])  # type: ignore[index]
     with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def _paired_panel(areas: tuple[int, ...] = (5, 5, 144)) -> MemoryBuilder:
+    """A panel with System Builder's record layout: button n uses 13+n and 109+n."""
+    records = [(1, 0)] * 238
+    for number, area in enumerate(areas, 1):
+        records[13 + number] = records[109 + number] = (area, 0)
+    builder = MemoryBuilder()
+    builder.channels(records)
+    builder.buttons(
+        0x2150,
+        [
+            [recall(14, 1, 200) + END],
+            [recall(15, 2, 200) + END],
+            [recall(16, 1, 0) + bytes.fromhex("04 00 32") + recall(16, 4, 0) + END],
+        ],
+    )
+    return builder
+
+
+def test_button_targets_and_channels_in_the_export() -> None:
+    data = _document(_paired_panel().image())
+    first, _, third = _buttons(data)
+    assert first["function"]["area"] == 5  # type: ignore[index]
+    assert third["area"] == 144
+    assert "channel" not in third
+    channels = data["channels"]
+    assert isinstance(channels, list)
+    shown = {c["index"] for c in channels}
+    assert not shown & {14, 15, 16, 110, 111, 112}
+    assert len(shown) == 238 - 6
+
+
+def test_retarget_a_function_writes_both_records() -> None:
+    image = _paired_panel().image()
+    data = _document(image)
+    _buttons(data)[0]["function"]["area"] = 19  # type: ignore[index]
+    result = compile_config(data, image)
+    first = 0x90 + 0x1C + 6
+    assert changes(image, result) == [
+        Change(first + 14 * 14, b"\x13"),
+        Change(first + 14 * 110, b"\x13"),
+    ]
+    assert _buttons(_document(result))[0]["function"]["area"] == 19  # type: ignore[index]
+
+
+def test_retarget_a_program_button_with_a_channel() -> None:
+    image = _paired_panel().image()
+    data = _document(image)
+    _buttons(data)[2]["area"] = 7
+    _buttons(data)[2]["channel"] = 3
+    exported = _buttons(_document(compile_config(data, image)))[2]
+    assert (exported["area"], exported["channel"]) == (7, 3)
+
+
+def test_retarget_refused_without_the_usual_layout() -> None:
+    builder = _paired_panel()
+    builder.put(0x90 + 0x1C + 14 * 111 + 5, b"\x00\x09")  # button 2's pair disagrees
+    image = builder.image()
+    data = _document(image)
+    assert len(data["channels"]) == 238  # type: ignore[arg-type]
+    assert compile_config(data, image).data == image.data  # unchanged is fine
+    _buttons(data)[0]["function"]["area"] = 19  # type: ignore[index]
+    with pytest.raises(ConfigError, match="its channel records aren't laid out"):
+        compile_config(data, image)
+
+
+def test_retarget_refused_for_a_shared_record() -> None:
+    image = _paired_panel().image()
+    data = _document(image)
+    function = _buttons(data)[1]["function"]
+    function.update(lc=14, area=99)  # type: ignore[attr-defined]
+    with pytest.raises(ConfigError, match="can't point this button at area 99"):
         compile_config(data, image)

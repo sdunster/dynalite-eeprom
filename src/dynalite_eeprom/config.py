@@ -35,6 +35,7 @@ from .devices import (
     Sensor,
     SensorPreset,
     Task,
+    button_records,
     decode,
 )
 from .encode import EncodeError, encode, write_stamp
@@ -128,7 +129,7 @@ def _program(
     return None if program is None else format_program(program, channels)
 
 
-def _button(button: Button, channels: Sequence[Channel]) -> Data:
+def _button(button: Button, channels: Sequence[Channel], record: int | None) -> Data:
     data: Data = {"number": button.number, "label": button.label}
     data["flags"] = Hex(button.flags)
     settings = recognise(button, channels)
@@ -136,10 +137,16 @@ def _button(button: Button, channels: Sequence[Channel]) -> Data:
         if isinstance(join := settings.get("join"), int):
             settings["join"] = Hex(join)
         data["function"] = Inline(settings)
-    else:
-        data["events"] = {
-            event.name: _program(event.program, channels) for event in button.events
-        }
+        return data
+    if record is not None:
+        # What the button's own channel record targets, which its programs
+        # reach as LC<record>; a function shows it as its area instead.
+        data["area"] = channels[record].area
+        if channels[record].channel:
+            data["channel"] = channels[record].channel
+    data["events"] = {
+        event.name: _program(event.program, channels) for event in button.events
+    }
     return data
 
 
@@ -168,8 +175,12 @@ def _listeners(listeners: Sequence[Listener]) -> list[Data]:
 
 def _panel(memory: Panel) -> Data:
     channels = memory.channels
+    records = button_records(memory) or {}
     return {
-        "buttons": [_button(button, channels) for button in memory.buttons],
+        "buttons": [
+            _button(button, channels, records.get(button.number, (None,))[0])
+            for button in memory.buttons
+        ],
         "indicators": [
             {
                 "number": indicator.number,
@@ -246,14 +257,19 @@ def _relay_controller(memory: RelayController) -> Data:
     }
 
 
-def _outputs_shown(memory: DeviceMemory) -> int:
-    """How many channel records the document shows as outputs instead."""
-    return len(memory.outputs) if isinstance(memory, RelayController) else 0
+def _shown_elsewhere(memory: DeviceMemory) -> set[int]:
+    """Channel records the document shows as outputs or button targets."""
+    if isinstance(memory, RelayController):
+        return set(range(len(memory.outputs)))
+    if isinstance(memory, Panel) and (records := button_records(memory)):
+        return {index for pair in records.values() for index in pair}
+    return set()
 
 
 def to_config(memory: DeviceMemory) -> Data:
     """Return the configuration document for `memory`, as plain data."""
     header = memory.header
+    shown = _shown_elsewhere(memory)
     data: Data = {
         "format": FORMAT,
         "device": {
@@ -271,7 +287,8 @@ def to_config(memory: DeviceMemory) -> Data:
         },
         "channels": [
             Inline(index=c.index, area=c.area, channel=c.channel)
-            for c in memory.channels[_outputs_shown(memory) :]
+            for c in memory.channels
+            if c.index not in shown
         ],
     }
     match memory:
@@ -489,31 +506,80 @@ def _event_lines(events: object, where: str) -> dict[str, list[str]]:
     return result
 
 
-def _function_lines(
-    settings: object, channels: Sequence[Channel], where: str
-) -> dict[str, list[str]]:
+def _function_lines(settings: object, where: str) -> dict[str, list[str]]:
     if not isinstance(settings, dict):
         msg = f"{where}: expected a mapping"
         raise ConfigError(msg)
-    lc = settings.get("lc")
-    if "area" in settings or "channel" in settings:
-        record = (
-            channels[lc] if isinstance(lc, int) and 0 <= lc < len(channels) else None
-        )
-        shown = (settings.get("area"), settings.get("channel", 0))
-        if record is None or shown != (record.area, record.channel):
-            actual = "no record" if record is None else f"area {record.area}"
-            msg = (
-                f"{where}: area {settings.get('area')} doesn't match logical "
-                f"channel {lc} ({actual}); change lc to retarget (choosing a "
-                "channel by area isn't supported yet)"
-            )
-            raise ConfigError(msg)
     try:
         return expand(settings)
     except ProgramSyntaxError as error:
         msg = f"{where}: {error}"
         raise ConfigError(msg) from error
+
+
+def _target(button: object, where: str) -> tuple[tuple[int, int], object] | None:
+    """Return the (area, channel) a button's document asks for, and its lc.
+
+    A function gives them in its settings, a button with programs at its
+    own level (with no lc). None if the document gives no area.
+    """
+    if not isinstance(button, dict):
+        return None
+    function = button.get("function")
+    source = function if isinstance(function, dict) else button
+    if isinstance(function, dict):
+        where = f"{where}.function"
+    if "area" not in source:
+        return None
+    channel = _int(source, "channel", where) if "channel" in source else 0
+    lc = source.get("lc") if source is function else None
+    return (_int(source, "area", where), channel), lc
+
+
+def _retarget_buttons(memory: Panel, data: Data) -> None:
+    """Point buttons at the areas the document gives them.
+
+    Writes the area and channel into both of the button's channel records
+    (see `button_records`), as System Builder does. A target that's already
+    there needs nothing; any other change needs the usual record layout.
+    """
+    buttons = _get(_get(data, "panel", ""), "buttons", "panel")
+    records = button_records(memory) or {}
+    channels = memory.channels
+    for index, button in enumerate(buttons if isinstance(buttons, list) else []):
+        where = f"panel.buttons[{index}]"
+        wanted = _target(button, where)
+        if wanted is None:
+            continue
+        target, lc = wanted
+        pair = records.get(index + 1)
+        record = pair[0] if pair and lc in {None, pair[0]} else lc
+        if (
+            isinstance(record, int)
+            and 0 <= record < len(channels)
+            and (channels[record].area, channels[record].channel) == target
+        ):
+            continue
+        if pair is None or record != pair[0]:
+            msg = (
+                f"{where}: can't point this button at area {target[0]}: its "
+                "channel records aren't laid out as expected"
+            )
+            raise ConfigError(msg)
+        for index_ in pair:
+            channels[index_] = replace(
+                channels[index_], area=target[0], channel=target[1]
+            )
+
+
+def _apply(memory: DeviceMemory, data: Data) -> None:
+    """Apply the document's writable fields to the decoded memory."""
+    if isinstance(memory, Sensor):
+        _apply_sensor(memory, data)
+    if isinstance(memory, RelayController):
+        _apply_relay_controller(memory, data)
+    if isinstance(memory, Panel):
+        _retarget_buttons(memory, data)
 
 
 def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
@@ -527,9 +593,7 @@ def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
         where = f"panel.buttons[{index}]"
         flags = _int(button, "flags", where)
         if isinstance(button, dict) and "function" in button:
-            events = _function_lines(
-                button["function"], memory.channels, f"{where}.function"
-            )
+            events = _function_lines(button["function"], f"{where}.function")
         else:
             events = _event_lines(_get(button, "events", where), f"{where}.events")
         result.append(ButtonPrograms(flags=flags, events=events))
@@ -635,7 +699,13 @@ def _canonical_buttons(buttons: list[Data]) -> list[Data]:
     for button in buttons:
         function = button.get("function")
         events = expand(function) if isinstance(function, dict) else button["events"]
-        canonical = {k: v for k, v in button.items() if k not in {"function", "events"}}
+        # Targets (area, channel) are checked when they're written: every one
+        # the document gives is applied or refused, and encode verifies it.
+        canonical = {
+            k: v
+            for k, v in button.items()
+            if k not in {"function", "events", "area", "channel"}
+        }
         canonical["programs"] = {
             name: assemble(lines, 0).hex(" ")
             for name, lines in events.items()  # type: ignore[attr-defined]
@@ -684,10 +754,7 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             f"is 0x{header.device_code:02x} box {header.box}"
         )
         raise ConfigError(msg)
-    if isinstance(memory, Sensor):
-        _apply_sensor(memory, data)
-    if isinstance(memory, RelayController):
-        _apply_relay_controller(memory, data)
+    _apply(memory, data)
     try:
         result = encode(memory, image)
         if isinstance(memory, Panel) and memory.buttons:
