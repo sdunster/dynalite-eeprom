@@ -18,6 +18,7 @@ same on each write).
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final, override
 
@@ -38,7 +39,14 @@ from .devices import (
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
-from .link import TASK_SLOT, ButtonPrograms, LinkError, link_buttons, link_tasks
+from .link import (
+    TASK_SLOT,
+    ButtonPrograms,
+    LinkError,
+    link_buttons,
+    link_tasks,
+    link_text,
+)
 from .syntax import ProgramSyntaxError, assemble, format_program
 
 if TYPE_CHECKING:
@@ -57,8 +65,9 @@ GLOBAL: Final = "global"
 """A sensor preset that uses the sensor's global no-motion timeout."""
 STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
-Writable now: panel buttons (flags, and a `function` or `events` programs),
-panel task programs (by number, 1-64; listeners and names stay as they are),
+Writable now: the device name, `text`, panel buttons (label, flags, and a
+`function` or `events` programs), panel tasks (number, name and program;
+listeners stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each preset's timeout_s, and the light settings and band limits. Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
@@ -66,6 +75,11 @@ bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
 lc, the logical channel record it acts on.\
 """
+
+
+_SHOWN_ELSEWHERE: Final = re.compile(r"D|SW\d+|T\d+|PMN\d+")
+"""Text keys the document shows as fields instead: the device name, button
+labels, task names and persistent memory names."""
 
 
 class ConfigError(ValueError):
@@ -246,7 +260,9 @@ def to_config(memory: DeviceMemory) -> Data:
         },
         STAMP_KEY: memory.stamp.isoformat() if memory.stamp else None,
         "name": memory.name,
-        "text": dict(memory.text),
+        "text": {
+            k: v for k, v in memory.text.items() if not _SHOWN_ELSEWHERE.fullmatch(k)
+        },
         "channels": [
             Inline(index=c.index, area=c.area, channel=c.channel)
             for c in memory.channels
@@ -516,6 +532,72 @@ def _task_programs(data: Data) -> dict[int, list[str]]:
     return result
 
 
+def _string_or_none(data: object, key: str, where: str) -> str | None:
+    value = data.get(key) if isinstance(data, dict) else None
+    if value is not None and not isinstance(value, str):
+        msg = f"{where}.{key}: expected text, got {value!r}"
+        raise ConfigError(msg)
+    return value
+
+
+def _other_text(memory: DeviceMemory, data: Data) -> dict[str, str]:
+    """Return the device's text with the document's ``text`` applied."""
+    other = _get(data, "text", "")
+    if not isinstance(other, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in other.items()
+    ):
+        msg = "text: expected a mapping of text keys to text values"
+        raise ConfigError(msg)
+    if shown := [k for k in other if _SHOWN_ELSEWHERE.fullmatch(k)]:
+        msg = (
+            f"text.{shown[0]}: set it through name, a button's label or a "
+            "task's name instead"
+        )
+        raise ConfigError(msg)
+    kept = {
+        k: v
+        for k, v in memory.text.items()
+        if k in other or _SHOWN_ELSEWHERE.fullmatch(k)
+    }
+    return kept | other
+
+
+def _panel_text(text: dict[str, str], data: Data) -> None:
+    """Apply the document's button labels and task names to `text`."""
+    panel = data.get("panel")
+    buttons = panel.get("buttons") if isinstance(panel, dict) else None
+    for index, button in enumerate(buttons if isinstance(buttons, list) else []):
+        where = f"panel.buttons[{index}]"
+        if (label := _string_or_none(button, "label", where)) is not None:
+            text[f"SW{index + 1}"] = label
+    for index, task in enumerate(_task_list(data)):
+        where = f"panel.tasks[{index}]"
+        if (task_name := _string_or_none(task, "name", where)) is not None:
+            text[f"T{_int(task, 'number', where)}"] = task_name
+
+
+def _wanted_text(memory: DeviceMemory, data: Data) -> dict[str, str]:
+    """Work out the device's text from the document.
+
+    ``text`` holds every key not shown elsewhere; ``name``, button labels
+    and task names set ``D``, ``SW<n>`` and ``T<n>``. None leaves a value
+    as it is; keys the document doesn't show (such as unused tasks' default
+    names) are kept.
+    """
+    text = _other_text(memory, data)
+    if (name := _string_or_none(data, "name", "")) is not None:
+        text["D"] = name
+    if isinstance(memory, Panel):
+        _panel_text(text, data)
+    return text
+
+
+def _task_list(data: Data) -> list[object]:
+    panel = data.get("panel")
+    tasks = panel.get("tasks") if isinstance(panel, dict) else None
+    return tasks if isinstance(tasks, list) else []
+
+
 def _canonical_buttons(buttons: list[Data]) -> list[Data]:
     """Buttons with their programs as assembled bytes, for comparing.
 
@@ -584,6 +666,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             result = link_buttons(result, _button_programs(memory, data))
         if isinstance(memory, Panel) and TASK_SLOT in memory.sections:
             result = link_tasks(result, _task_programs(data))
+        if (text := _wanted_text(memory, data)) != memory.text:
+            result = link_text(result, text)
         if stamp is not None and result.data != image.data:
             result = write_stamp(result, stamp)
     except (EncodeError, LinkError) as error:

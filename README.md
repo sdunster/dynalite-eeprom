@@ -148,8 +148,15 @@ yet).
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)
 and program, and unlisted tasks are left empty. They're laid out as System
 Builder does: the startup program, then tasks 1-64 back to back, with the
-64-entry table it creates the first time a panel gets a task. Listeners,
-task names, button labels, indicators and sensor programs are still
+64-entry table it creates the first time a panel gets a task.
+
+Names are writable too: the device's `name`, each button's `label` and each
+task's `name`. `text` holds the device's other `key=value` strings (such as
+relay controllers' area names), which can be changed, added or removed.
+`null` leaves a name as it is; `""` empties it. The strings are stored
+sorted, as System Builder does, and anything after them in the text section
+moves along unchanged. A gateway's text is never rewritten: its section
+holds more than names. Listeners, indicators and sensor programs are still
 read-only. Like the
 dumps, the documents describe a real site: keep them out of public places.
 

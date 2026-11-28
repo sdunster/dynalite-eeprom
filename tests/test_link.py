@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from dynalite_eeprom import Image, Panel, changes, decode
-from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_tasks
+from dynalite_eeprom.link import (
+    ButtonPrograms,
+    LinkError,
+    link_buttons,
+    link_tasks,
+    link_text,
+)
 from dynalite_eeprom.syntax import format_program
 
 from .builder import CONTAINER, DATA, END, MemoryBuilder, recall
@@ -292,3 +298,32 @@ def test_task_sections_link_tasks_refuses() -> None:
     odd[0x4441:0x4443] = (64).to_bytes(2)
     with pytest.raises(LinkError, match="isn't straight after the listeners"):
         link_tasks(Image(bytes(odd)), {1: ["Null"]})
+
+
+# Text.
+
+
+def test_text_moves_the_sub_sections_after_it() -> None:
+    builder = MemoryBuilder()
+    builder.text(0x3A00, {"D": "Hall", "SW1": "On"}, extra=[b"\x06\x00\x0d<Widgets/>"])
+    image = builder.image()
+    linked = link_text(image, {"D": "Hall", "SW1": "A much longer label"})
+    memory = decode(linked)
+    assert memory.text == {"D": "Hall", "SW1": "A much longer label"}
+    (widgets,) = memory.other_text_sections
+    assert widgets[0] % 16 == 0
+    assert linked.read(widgets[0], 13) == b"\x06\x00\x0d<Widgets/>"
+    assert 0x3A00 + linked.u16(0x3A01) == widgets[0] + 13
+    assert link_text(image, {"SW1": "On", "D": "Hall"}).data == image.data
+
+
+def test_odd_text_sections_are_refused() -> None:
+    plain = MemoryBuilder()
+    plain.section(0x3A00, DATA, b"", slot=0, size=0x20)
+    with pytest.raises(LinkError, match="isn't a container"):
+        link_text(plain.image(), {})
+    moved = MemoryBuilder()
+    moved.section(0x3A30, DATA, b"D=x\x00")
+    moved.container(0, 0x3A00, [0x3A30], size=0x37)
+    with pytest.raises(LinkError, match="isn't laid out as expected"):
+        link_text(moved.image(), {})

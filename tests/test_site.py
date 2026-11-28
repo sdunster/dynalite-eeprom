@@ -29,7 +29,7 @@ from dynalite_eeprom import (
 )
 from dynalite_eeprom.config import compile_config, export, load
 from dynalite_eeprom.functions import expand, recognise
-from dynalite_eeprom.link import ButtonPrograms, link_buttons
+from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_text
 from dynalite_eeprom.syntax import assemble, format_program
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
@@ -276,3 +276,19 @@ def test_every_panel_relinks_to_the_same_bytes() -> None:
             assert link_buttons(image, buttons).data == image.data, path
         panels += 1
     assert panels
+
+
+def test_every_text_section_relinks_to_the_same_bytes() -> None:
+    dumps, _ = _site()
+    relinked = 0
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        memory = decode(image)
+        try:
+            linked = link_text(image, memory.text)
+        except LinkError:
+            assert isinstance(memory, Gateway) or not memory.text, path
+            continue
+        assert linked.data == image.data, path
+        relinked += 1
+    assert relinked

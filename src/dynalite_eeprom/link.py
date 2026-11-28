@@ -26,8 +26,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from .container import container_pointers
-from .devices import BUTTON_RECORD, BUTTON_SLOT, EVENT_NAMES, Panel, decode
+from .container import Section, container_pointers
+from .devices import (
+    BUTTON_RECORD,
+    BUTTON_SLOT,
+    EVENT_NAMES,
+    DeviceMemory,
+    Gateway,
+    Panel,
+    decode,
+)
 from .image import BLANK, NO_POINTER, DecodeError, Image
 from .syntax import ProgramSyntaxError, assemble, position_dependent
 
@@ -249,10 +257,12 @@ def _old_tasks(
     pointers = [
         image.u16(layout.table + LIST_HEADER + 2 * i) for i in range(layout.count)
     ]
-    starts = sorted({layout.code, *pointers})
+    starts = sorted({layout.code, *pointers} - {NO_POINTER})
     end = layout.section + image.u16(layout.section + 1)
 
     def read(start: int) -> bytes:
+        if start == NO_POINTER:
+            return b""  # no task at all
         later = [s for s in starts if s > start]
         return image.read(start, (later[0] if later else end) - start)
 
@@ -288,9 +298,12 @@ def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
     code = bytearray(startup)
     pointers = bytearray()
     for number in range(1, count + 1):
+        previous = old[number - 1] if number <= len(old) else None
+        if number not in tasks and previous and previous[0] == NO_POINTER:
+            pointers += NO_POINTER.to_bytes(2)  # keep a table entry with no task
+            continue
         lines = tasks.get(number, EMPTY_PROGRAM)
         address = code_start + len(code)
-        previous = old[number - 1] if number <= len(old) else None
         try:
             program = assemble(lines, address)
             moved = _moves(lines, address, previous)
@@ -320,4 +333,102 @@ def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
     data[table + 1 : table + 3] = count.to_bytes(2)
     data[table + LIST_HEADER : code_start] = pointers
     data[code_start:end] = code
+    return Image(bytes(data))
+
+
+# Text.
+
+TEXT_SLOT: Final = 0
+TEXT_STRINGS: Final = 0x01
+"""The type of the sub-section that holds the ``key=value`` strings."""
+TEXT_OFFSET: Final = 0x20
+"""Where the strings sub-section starts in the text container."""
+SUB_SECTION_ALIGNMENT: Final = 16
+
+
+def _text_layout(image: Image, memory: DeviceMemory) -> tuple[Section, list[int]]:
+    section = memory.sections.get(TEXT_SLOT)
+    if section is None:
+        msg = "the device has no text section"
+        raise LinkError(msg)
+    if isinstance(memory, Gateway):
+        # A gateway's text container runs past its last sub-section, over
+        # bytes that look like credentials: never rewrite it.
+        msg = "a gateway's text isn't writable"
+        raise LinkError(msg)
+    try:
+        pointers = container_pointers(image, section)
+    except DecodeError as error:
+        raise LinkError(str(error)) from error
+    last = pointers[-1] + image.u16(pointers[-1] + 1) if pointers else None
+    if (
+        not pointers
+        or pointers[0] != section.address + TEXT_OFFSET
+        or image.u8(pointers[0]) != TEXT_STRINGS
+        or last != section.end
+    ):
+        msg = "the text section isn't laid out as expected"
+        raise LinkError(msg)
+    return section, pointers
+
+
+def _check_text(text: Mapping[str, str]) -> None:
+    for key, value in text.items():
+        for what, item in (("key", key), ("value", value)):
+            if not item.isascii() or "\x00" in item or not item.isprintable():
+                msg = f"text {what} {item!r}: only printable ASCII is stored"
+                raise LinkError(msg)
+        if not key or "=" in key:
+            msg = f"text key {key!r} must be non-empty and have no '='"
+            raise LinkError(msg)
+
+
+def link_text(image: Image, text: Mapping[str, str]) -> Image:
+    """Return `image` with its ``key=value`` text replaced by `text`.
+
+    The strings are stored sorted by ``key=`` bytes, as System Builder does,
+    and the container's other sub-sections (such as a panel's widget XML)
+    move along byte for byte, each at the next 16-byte boundary. Bytes past
+    the new end are left as they are. Raises `LinkError` for a gateway (its
+    text section holds more than this rewrites), text that isn't printable
+    ASCII, or text that doesn't fit before the next section.
+    """
+    memory = decode(image)
+    section, pointers = _text_layout(image, memory)
+    _check_text(text)
+    strings = b"".join(
+        f"{key}={value}".encode("ascii") + b"\x00"
+        for key, value in sorted(text.items(), key=lambda kv: (kv[0] + "=").encode())
+    )
+    others = [image.read(p, image.u16(p + 1)) for p in pointers[1:]]
+    data = bytearray(image.data)
+    sub = section.address + TEXT_OFFSET
+    blocks = [
+        bytes((TEXT_STRINGS,)) + (3 + len(strings)).to_bytes(2) + strings,
+        *others,
+    ]
+    address = sub
+    new_pointers = []
+    for block in blocks:
+        new_pointers.append(address)
+        end = address + len(block)
+        data[address:end] = block
+        address = end
+        if block is not blocks[-1]:
+            aligned = -(-address // SUB_SECTION_ALIGNMENT) * SUB_SECTION_ALIGNMENT
+            data[address:aligned] = bytes((BLANK,)) * (aligned - address)
+            address = aligned
+    later = [s.address for s in memory.sections.values() if s.address > section.address]
+    limit = min(later, default=len(image))
+    if address > limit:
+        msg = (
+            f"the text needs {address - section.address} bytes, but only "
+            f"{limit - section.address} fit before the next section at "
+            f"0x{limit:04x}"
+        )
+        raise LinkError(msg)
+    base = section.address
+    data[base + 1 : base + 3] = (address - base).to_bytes(2)
+    for index, pointer in enumerate(new_pointers):
+        data[base + 5 + 2 * index : base + 7 + 2 * index] = pointer.to_bytes(2)
     return Image(bytes(data))

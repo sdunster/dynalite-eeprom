@@ -108,15 +108,21 @@ class MemoryBuilder:
         strings: dict[str, str],
         extra: list[bytes] = (),  # type: ignore[assignment]
     ) -> MemoryBuilder:
-        """A text container in slot 0, strings first, then `extra` sub-sections."""
-        body = b"".join(f"{k}={v}".encode() + b"\x00" for k, v in strings.items())
+        """A text container in slot 0, laid out as System Builder does.
+
+        The strings come first, sorted by ``key=`` bytes, at +0x20; each of
+        the `extra` sub-sections starts at the next 16-byte boundary.
+        """
+        items = sorted(strings.items(), key=lambda kv: (kv[0] + "=").encode())
+        body = b"".join(f"{k}={v}".encode() + b"\x00" for k, v in items)
         subs = [address + 0x20]
         self.section(address + 0x20, DATA, body)
-        cursor = address + 0x20 + 3 + len(body) + 0x10
+        cursor = address + 0x20 + 3 + len(body)
         for blob in extra:
+            cursor = -(-cursor // 16) * 16
             subs.append(cursor)
             self.put(cursor, blob)
-            cursor += len(blob) + 0x10
+            cursor += len(blob)
         return self.container(0, address, subs, size=cursor - address)
 
     def channels(

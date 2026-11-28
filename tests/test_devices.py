@@ -67,7 +67,7 @@ def test_panel() -> None:
     assert [c.area for c in memory.channels[14:]] == [5, 5, 144]
     first, second, third = memory.buttons
     assert (first.number, first.label, first.flags) == (1, "On", 0xFE)
-    assert second.label is None  # an empty label
+    assert second.label == ""  # an empty label
     assert third.label is None  # no label at all
     assert [e.name for e in first.events] == ["press"]
     assert [e.name for e in second.events] == ["short press", "hold", "release"]

@@ -83,6 +83,7 @@ class Button:
     number: int
     """Numbered from 1."""
     label: str | None
+    """The button's name, or None if it has none (an empty one is "")."""
     flags: int
     events: list[Event]
 
@@ -425,7 +426,7 @@ def _read_buttons(
         buttons.append(
             Button(
                 number=number,
-                label=labels.get(f"SW{number}") or None,
+                label=labels.get(f"SW{number}"),
                 flags=record[0],
                 events=events,
             )

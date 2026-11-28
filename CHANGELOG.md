@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Names are writable in the YAML configuration: the device `name`, button
+  `label`s, task `name`s, and the other `text` keys. `text` now shows only
+  the keys that aren't shown elsewhere. `link_text` rewrites the text
+  section as System Builder lays it out; every device at the test site
+  relinks to identical bytes. Gateways' text isn't written.
+- A button's empty label is now `""` rather than `None` (no label at all is
+  still `None`).
+- The task linker keeps a task table entry that points nowhere (0xFFFF)
+  unless that task is given a program.
+
 ## 0.1.0 (2026-11-28)
 
 First release: decode DyNet device memory dumps, show them as YAML, and

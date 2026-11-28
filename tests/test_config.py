@@ -204,7 +204,6 @@ def test_programmed_in_the_document_is_ignored() -> None:
 def test_edits_that_cant_be_written_are_listed() -> None:
     image = sensor().image()
     data = _document(image)
-    data["name"] = "Renamed"
     settings = data["sensor"]
     assert isinstance(settings, dict)
     settings["presets"][1]["flags"] = 0xEE
@@ -215,7 +214,7 @@ def test_edits_that_cant_be_written_are_listed() -> None:
     with pytest.raises(ConfigError) as error:
         compile_config(data, image)
     assert str(error.value) == (
-        "can't write these (yet): name, channels (missing), "
+        "can't write these (yet): channels (missing), "
         "sensor.presets[1].flags, sensor.presets[1].on_no_motion[0], "
         "sensor.light.bands, extra (unknown)"
     )
@@ -423,7 +422,7 @@ def test_events_that_equal_a_function_are_accepted() -> None:
             lambda b: b[1].update(events={"hold": ["Bogus"]}),
             "button 2 hold: instruction 1: unknown instruction",
         ),
-        (lambda b: b[0].update(label="Renamed"), r"can't write .*buttons\[0\].label"),
+        (lambda b: b[0].update(label=5), r"buttons\[0\].label: expected text"),
     ],
 )
 def test_bad_button_edits(edit: Callable[[list[Data]], object], message: str) -> None:
@@ -456,7 +455,7 @@ def test_task_edit_and_new_task() -> None:
     [
         (lambda t: t.append(dict(t[0])), r"tasks\[1\]: task 1 is listed twice"),
         (lambda t: t[0].update(program="Null"), r"tasks\[0\].program: expected a list"),
-        (lambda t: t[0].update(name="Renamed"), r"can't write .*tasks\[0\].name"),
+        (lambda t: t[0].update(name=5), r"tasks\[0\].name: expected text"),
     ],
 )
 def test_bad_task_edits(edit: Callable[[list[Data]], object], message: str) -> None:
@@ -481,4 +480,78 @@ def test_panel_without_button_or_task_sections() -> None:
     with pytest.raises(
         ConfigError, match=r"can.t write these .*: panel\.buttons, panel\.tasks"
     ):
+        compile_config(data, image)
+
+
+def test_labels_names_and_text() -> None:
+    image, data = _panel_document()
+    buttons = _buttons(data)
+    buttons[0]["label"] = "All on"
+    buttons[1]["label"] = None  # left as it is (empty)
+    buttons[2]["label"] = "New"  # had no label
+    data["panel"]["tasks"][0]["name"] = "Morning"  # type: ignore[index]
+    data["name"] = "Hall panel"
+    text = data["text"]
+    assert isinstance(text, dict)
+    text["SN"] = "7"
+    text["X"] = "added"
+    result = compile_config(data, image)
+    memory = decode(result)
+    assert memory.text["D"] == "Hall panel"
+    assert (memory.text["SW1"], memory.text["SW3"]) == ("All on", "New")
+    assert "SW2" not in memory.text  # had no label, and None leaves it so
+    assert memory.text["T1"] == "Morning"
+    assert (memory.text["SN"], memory.text["X"]) == ("7", "added")
+    exported = to_config(memory)
+    assert exported["text"] == text
+    assert [b["label"] for b in exported["panel"]["buttons"]] == ["All on", None, "New"]  # type: ignore[index]
+
+
+def test_text_keys_can_be_removed_and_hidden_names_are_kept() -> None:
+    image = panel().image()
+    data = _document(image)
+    text = data["text"]
+    assert isinstance(text, dict)
+    del text["APM1"]
+    memory = decode(compile_config(data, image))
+    assert "APM1" not in memory.text
+    assert memory.text["T5"] == "Task 5"  # an unused task's name: not shown, kept
+
+
+def test_unchanged_text_isnt_rewritten() -> None:
+    image, data = _panel_document()
+    assert compile_config(data, image).data == image.data
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda d: d["text"].update(SW1="x"), r"text\.SW1: set it through name"),
+        (lambda d: d.update(text=["x"]), "text: expected a mapping"),
+        (lambda d: d["text"].update(SN=0), "text: expected a mapping"),
+        (lambda d: d.update(name=5), r"^\.name: expected text|name: expected text"),
+        (lambda d: d.update(name="Café"), "only printable ASCII is stored"),
+        (lambda d: d["text"].update({"A=B": "x"}), "must be non-empty and have no '='"),
+        (lambda d: d.update(name="x" * 0xA00), "only .* fit before the next section"),
+    ],
+)
+def test_bad_text(edit: Callable[[Data], object], message: str) -> None:
+    image, data = _panel_document()
+    edit(data)
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def test_devices_without_writable_text() -> None:
+    image = sensor().image()  # no text section
+    data = _document(image)
+    data["name"] = "Hall"
+    with pytest.raises(ConfigError, match="the device has no text section"):
+        compile_config(data, image)
+    gateway = _gateway()
+    gateway.text(0x2370, {"D": "Gateway"})
+    image = gateway.image()
+    data = _document(image)
+    data["name"] = "Renamed"
+    with pytest.raises(ConfigError, match="a gateway's text isn't writable"):
         compile_config(data, image)
