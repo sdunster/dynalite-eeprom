@@ -38,7 +38,7 @@ from .devices import (
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
-from .link import ButtonPrograms, LinkError, link_buttons
+from .link import TASK_SLOT, ButtonPrograms, LinkError, link_buttons, link_tasks
 from .syntax import ProgramSyntaxError, assemble, format_program
 
 if TYPE_CHECKING:
@@ -58,6 +58,7 @@ GLOBAL: Final = "global"
 STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
 Writable now: panel buttons (flags, and a `function` or `events` programs),
+panel task programs (by number, 1-64; listeners and names stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each preset's timeout_s, and the light settings and band limits. Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
@@ -493,6 +494,28 @@ def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
     return result
 
 
+def _task_programs(data: Data) -> dict[int, list[str]]:
+    tasks = _get(_get(data, "panel", ""), "tasks", "panel")
+    if not isinstance(tasks, list):
+        msg = "panel.tasks: expected a list of tasks"
+        raise ConfigError(msg)
+    result: dict[int, list[str]] = {}
+    for index, task in enumerate(tasks):
+        where = f"panel.tasks[{index}]"
+        number = _int(task, "number", where)
+        program = _get(task, "program", where)
+        if not (
+            isinstance(program, list) and all(isinstance(line, str) for line in program)
+        ):
+            msg = f"{where}.program: expected a list of program lines"
+            raise ConfigError(msg)
+        if number in result:
+            msg = f"{where}: task {number} is listed twice"
+            raise ConfigError(msg)
+        result[number] = program
+    return result
+
+
 def _canonical_buttons(buttons: list[Data]) -> list[Data]:
     """Buttons with their programs as assembled bytes, for comparing.
 
@@ -513,11 +536,24 @@ def _canonical_buttons(buttons: list[Data]) -> list[Data]:
     return result
 
 
+def _canonical_tasks(tasks: list[Data]) -> list[Data]:
+    """Tasks with their programs as assembled bytes, for comparing."""
+    return [
+        {**task, "program": assemble(task["program"], 0).hex(" ")}  # type: ignore[arg-type]
+        for task in tasks
+    ]
+
+
 def _comparable(data: Data) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
     panel = result.get("panel")
-    if isinstance(panel, dict) and isinstance(panel.get("buttons"), list):
-        result["panel"] = {**panel, "buttons": _canonical_buttons(panel["buttons"])}
+    if isinstance(panel, dict):
+        panel = dict(panel)
+        if isinstance(panel.get("buttons"), list):
+            panel["buttons"] = _canonical_buttons(panel["buttons"])
+        if isinstance(panel.get("tasks"), list):
+            panel["tasks"] = _canonical_tasks(panel["tasks"])
+        result["panel"] = panel
     return result
 
 
@@ -546,6 +582,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         result = encode(memory, image)
         if isinstance(memory, Panel) and memory.buttons:
             result = link_buttons(result, _button_programs(memory, data))
+        if isinstance(memory, Panel) and TASK_SLOT in memory.sections:
+            result = link_tasks(result, _task_programs(data))
         if stamp is not None and result.data != image.data:
             result = write_stamp(result, stamp)
     except (EncodeError, LinkError) as error:

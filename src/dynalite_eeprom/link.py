@@ -179,3 +179,122 @@ def link_buttons(image: Image, buttons: Sequence[ButtonPrograms]) -> Image:
         end - layout.container
     ).to_bytes(2)
     return Image(bytes(data))
+
+
+# Tasks.
+
+TASK_SLOT: Final = 11
+"""The panel's task section."""
+TASK_COUNT: Final = 64
+"""Entries System Builder gives the task table once a panel has tasks."""
+LIST_HEADER: Final = 0x10
+"""A list header (``ff COUNT16``, then 0xFF) takes this many bytes."""
+LISTENER_ENTRY: Final = 16
+EMPTY_PROGRAM: Final = ("Null",)
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskLayout:
+    section: int
+    listeners: int
+    listener_count: int
+    table: int
+    count: int
+    code: int | None
+    limit: int
+
+
+def _task_layout(image: Image, memory: Panel) -> _TaskLayout:
+    section = memory.sections.get(TASK_SLOT)
+    if section is None:
+        msg = "the panel has no task section"
+        raise LinkError(msg)
+    base = section.address
+    listeners = image.u16(base + 0x12)
+    table = image.u16(base + 0x14)
+    code = image.u16(base + 0x16)
+    later = [s.address for s in memory.sections.values() if s.address > base]
+    return _TaskLayout(
+        section=base,
+        listeners=listeners,
+        listener_count=image.u16(listeners + 1),
+        table=table,
+        count=image.u16(table + 1),
+        code=None if code == NO_POINTER else code,
+        limit=min(later, default=len(image)),
+    )
+
+
+def _old_tasks(image: Image, layout: _TaskLayout) -> tuple[bytes, list[int]]:
+    """Return the startup program's bytes and each task's address, as now."""
+    if layout.code is None:
+        return b"\x00", []
+    pointers = [
+        image.u16(layout.table + LIST_HEADER + 2 * i) for i in range(layout.count)
+    ]
+    later = [p for p in pointers if p > layout.code]
+    end = min(later, default=layout.section + image.u16(layout.section + 1))
+    return image.read(layout.code, end - layout.code), pointers
+
+
+def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
+    """Return `image` with the panel's tasks laid out anew.
+
+    `tasks` maps task numbers (1-64) to program text; tasks not in it are
+    left empty (``Null``). Listeners and the startup program are kept as
+    they are. A panel without tasks gets System Builder's 64-entry table.
+    Raises `LinkError` for a task number out of range, a program that
+    doesn't assemble, or tasks that don't fit before the next section.
+    """
+    memory = decode(image)
+    if not isinstance(memory, Panel):
+        msg = "only panels are supported"
+        raise LinkError(msg)
+    layout = _task_layout(image, memory)
+    if bad := [n for n in tasks if not 1 <= n <= TASK_COUNT]:
+        msg = f"task numbers must be 1-{TASK_COUNT}, not {', '.join(map(str, bad))}"
+        raise LinkError(msg)
+    startup, old = _old_tasks(image, layout)
+    if layout.code is None and not tasks:
+        return image  # still no tasks: leave the empty form alone
+    count = max(layout.count, TASK_COUNT)
+    table = layout.listeners + LIST_HEADER + LISTENER_ENTRY * layout.listener_count
+    if table != layout.table:
+        msg = "the task table isn't straight after the listeners"
+        raise LinkError(msg)
+    code_start = table + LIST_HEADER + 2 * count
+    code = bytearray(startup)
+    pointers = bytearray()
+    for number in range(1, count + 1):
+        lines = tasks.get(number, EMPTY_PROGRAM)
+        address = code_start + len(code)
+        try:
+            program = assemble(lines, address)
+        except ProgramSyntaxError as error:
+            msg = f"task {number}: {error}"
+            raise LinkError(msg) from error
+        previous = old[number - 1] if number <= len(old) else None
+        if position_dependent(lines) and address != previous:
+            msg = (
+                f"task {number}: its program branches to a fixed address or has "
+                "undecoded bytes, so it can't be moved"
+            )
+            raise LinkError(msg)
+        pointers += address.to_bytes(2)
+        code += program
+    end = code_start + len(code)
+    if end > layout.limit:
+        msg = (
+            f"the tasks need {len(code)} bytes, but only "
+            f"{layout.limit - code_start} fit before the next section at "
+            f"0x{layout.limit:04x}"
+        )
+        raise LinkError(msg)
+    data = bytearray(image.data)
+    base = layout.section
+    data[base + 1 : base + 3] = (end - base).to_bytes(2)
+    data[base + 0x16 : base + 0x18] = code_start.to_bytes(2)
+    data[table + 1 : table + 3] = count.to_bytes(2)
+    data[table + LIST_HEADER : code_start] = pointers
+    data[code_start:end] = code
+    return Image(bytes(data))

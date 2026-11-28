@@ -412,13 +412,16 @@ def _decode_one(image: Image, address: int, limit: int) -> Instruction:
     return decoder(reader, opcode)
 
 
-def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
+def disassemble(
+    image: Image, start: int, limit: int, *, whole: bool = False
+) -> list[Instruction]:
     """Disassemble the program at `start`, reading no further than `limit`.
 
     It follows the code straight through, and carries on past an `End` only
-    while a branch seen so far targets an address beyond it. On bytes it
-    doesn't understand it stops with an `Unknown` holding the next
-    `UNKNOWN_SHOWN` bytes (fewer at `limit`).
+    while a branch seen so far targets an address beyond it, or, with
+    `whole`, until `limit` (for a program known to fill the space up to
+    there). On bytes it doesn't understand it stops with an `Unknown`
+    holding the next `UNKNOWN_SHOWN` bytes (fewer at `limit`).
     """
     program: list[Instruction] = []
     targets: set[int] = set()
@@ -434,6 +437,10 @@ def disassemble(image: Image, start: int, limit: int) -> list[Instruction]:
         address += len(instruction.raw)
         if isinstance(instruction, (Branch, Jump)):
             targets.add(instruction.target)
-        if isinstance(instruction, End) and not any(t >= address for t in targets):
+        if (
+            isinstance(instruction, End)
+            and not whole
+            and not any(t >= address for t in targets)
+        ):
             break
     return program

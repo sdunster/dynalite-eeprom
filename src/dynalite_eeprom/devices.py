@@ -358,21 +358,29 @@ def _read_listeners(image: Image, section: Section) -> list[Listener]:
 
 
 def _read_tasks(image: Image, section: Section, names: dict[str, str]) -> list[Task]:
-    """Read a task list: its header points to a table of 16-bit task pointers."""
+    """Read a task list: its header points to a table of 16-bit task pointers.
+
+    Tasks are packed back to back after the startup program (at +0x16), so
+    each task's program fills the space up to the next one: System Builder
+    sometimes ends one with an extra end byte.
+    """
     table_header = image.u16(section.address + 0x14)
     count = image.u16(table_header + 1)
     table = table_header + 0x10
+    pointers = [image.u16(table + 2 * index) for index in range(count)]
+    starts = sorted({image.u16(section.address + 0x16), *pointers} - {NO_POINTER})
     tasks = []
-    for index in range(count):
-        pointer = image.u16(table + 2 * index)
+    for index, pointer in enumerate(pointers):
         if pointer == NO_POINTER:
             continue
-        program = disassemble(image, pointer, section.end)
+        later = [start for start in starts if start > pointer]
+        limit = min(later[0] if later else section.end, section.end)
+        program = disassemble(image, pointer, max(limit, pointer + 1), whole=True)
         number = index + 1
         name = names.get(f"T{number}")
-        empty = len(program) == 1 and not program[0].raw.strip(b"\x00")
+        empty = all(not instruction.raw.strip(b"\x00") for instruction in program)
         if empty and (name is None or name == f"Task {number}"):
-            continue  # an unused task: just the end byte, and the default name
+            continue  # an unused task: just end bytes, and the default name
         tasks.append(Task(number=number, name=name, program=program))
     return tasks
 

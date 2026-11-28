@@ -438,3 +438,47 @@ def test_function_without_an_area_is_fine() -> None:
     function = _buttons(data)[0]["function"]
     del function["area"]  # type: ignore[attr-defined]
     assert compile_config(data, image).data == image.data
+
+
+def test_task_edit_and_new_task() -> None:
+    image, data = _panel_document()
+    tasks = data["panel"]["tasks"]  # type: ignore[index]
+    tasks[0]["program"] = ["Preset(A=5, P=2, F=1)", "Null"]
+    tasks.append({"number": 9, "name": None, "program": ["Delay(1)", "Null"]})
+    result = compile_config(data, image)
+    exported = to_config(decode(result))["panel"]["tasks"]  # type: ignore[index]
+    assert exported[0]["program"] == ["Preset(A=5, P=2, F=1)", "Null"]
+    assert exported[-1] == {"number": 9, "name": None, "program": ["Delay(1)", "Null"]}
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda t: t.append(dict(t[0])), r"tasks\[1\]: task 1 is listed twice"),
+        (lambda t: t[0].update(program="Null"), r"tasks\[0\].program: expected a list"),
+        (lambda t: t[0].update(name="Renamed"), r"can't write .*tasks\[0\].name"),
+    ],
+)
+def test_bad_task_edits(edit: Callable[[list[Data]], object], message: str) -> None:
+    image, data = _panel_document()
+    edit(data["panel"]["tasks"])  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def test_tasks_must_be_a_list() -> None:
+    image, data = _panel_document()
+    data["panel"]["tasks"] = {}  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"panel\.tasks: expected a list"):
+        compile_config(data, image)
+
+
+def test_panel_without_button_or_task_sections() -> None:
+    image = MemoryBuilder().image()
+    data = _document(image)
+    data["panel"]["buttons"] = "x"  # type: ignore[index]
+    data["panel"]["tasks"] = "y"  # type: ignore[index]
+    with pytest.raises(
+        ConfigError, match=r"can.t write these .*: panel\.buttons, panel\.tasks"
+    ):
+        compile_config(data, image)

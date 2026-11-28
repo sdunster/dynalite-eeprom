@@ -32,3 +32,7 @@
   branch to fixed addresses or hold undecoded bytes aren't moved.
 - A button program's undecoded bytes now stop where the next program
   starts, rather than always showing 16 bytes.
+- Panel tasks are writable in the YAML configuration (`link_tasks`). Every
+  panel at the test site, and every dump from the task probes, relinks to
+  identical bytes. A task's program now covers its whole slot, so an extra
+  end byte System Builder sometimes leaves shows as a second `Null`.
