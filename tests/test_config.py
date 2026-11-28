@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import yaml
 
-from dynalite_eeprom import Change, Image, changes, decode
+from dynalite_eeprom import Change, Image, RelayController, changes, decode
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, run
 from dynalite_eeprom.config import (
     ConfigError,
@@ -159,12 +159,11 @@ def test_export_sensor() -> None:
 def test_export_relay_controller_and_notes() -> None:
     data = _document(_relay_controller().image())
     outputs = data["relay_controller"]["outputs"]  # type: ignore[index]
-    assert outputs[0] == {
-        "number": 1,
-        "area": 111,
-        "channel": 1,
-        "area_name": "Exhaust fan",
+    assert outputs[0] == {"number": 1, "area": 111, "channel": 1}
+    assert _document(_relay_controller().image())["text"] == {
+        "A111": "Exhaust fan"  # area names are text
     }
+    assert data["channels"] == []  # all 12 records are outputs
     unknown = MemoryBuilder(device_code=0x4C, model_id=1, size=0x8000).image()
     assert _document(unknown)["notes"] == ["outputs: unknown output count for model 1"]
 
@@ -554,4 +553,43 @@ def test_devices_without_writable_text() -> None:
     data = _document(image)
     data["name"] = "Renamed"
     with pytest.raises(ConfigError, match="a gateway's text isn't writable"):
+        compile_config(data, image)
+
+
+def test_relay_output_edit() -> None:
+    image = _relay_controller().image()
+    data = _document(image)
+    outputs = data["relay_controller"]["outputs"]  # type: ignore[index]
+    outputs[11]["area"] = 19
+    outputs[11]["channel"] = 4
+    result = compile_config(data, image)
+    record = 0x90 + 0x1C + 14 * 11
+    assert changes(image, result) == [
+        Change(record + 6, b"\x13"),
+        Change(record + 8, b"\x04"),
+    ]
+    memory = decode(result)
+    assert isinstance(memory, RelayController)
+    assert (memory.outputs[11].channel.area, memory.outputs[11].channel.channel) == (
+        19,
+        4,
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda o: o.pop(), "expected a list of 12 outputs"),
+        (
+            lambda o: o[0].update(area="x"),
+            r"outputs\[0\].area: expected a whole number",
+        ),
+        (lambda o: o[0].update(area=70000), "channel 0 area: 70000 doesn't fit"),
+    ],
+)
+def test_bad_relay_edits(edit: Callable[[list[Data]], object], message: str) -> None:
+    image = _relay_controller().image()
+    data = _document(image)
+    edit(data["relay_controller"]["outputs"])  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
         compile_config(data, image)

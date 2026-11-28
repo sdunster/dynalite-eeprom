@@ -65,7 +65,8 @@ GLOBAL: Final = "global"
 """A sensor preset that uses the sensor's global no-motion timeout."""
 STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
-Writable now: the device name, `text`, panel buttons (label, flags, and a
+Writable now: the device name, `text`, relay outputs' area and channel,
+panel buttons (label, flags, and a
 `function` or `events` programs), panel tasks (number, name and program;
 listeners stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
@@ -232,17 +233,22 @@ def _sensor(memory: Sensor) -> Data:
 
 
 def _relay_controller(memory: RelayController) -> Data:
+    # Area names are the text's A<n> keys, so they're shown (and edited) there.
     return {
         "outputs": [
-            {
-                "number": output.number,
-                "area": output.channel.area,
-                "channel": output.channel.channel,
-                "area_name": output.area_name,
-            }
+            Inline(
+                number=output.number,
+                area=output.channel.area,
+                channel=output.channel.channel,
+            )
             for output in memory.outputs
         ]
     }
+
+
+def _outputs_shown(memory: DeviceMemory) -> int:
+    """How many channel records the document shows as outputs instead."""
+    return len(memory.outputs) if isinstance(memory, RelayController) else 0
 
 
 def to_config(memory: DeviceMemory) -> Data:
@@ -265,7 +271,7 @@ def to_config(memory: DeviceMemory) -> Data:
         },
         "channels": [
             Inline(index=c.index, area=c.area, channel=c.channel)
-            for c in memory.channels
+            for c in memory.channels[_outputs_shown(memory) :]
         ],
     }
     match memory:
@@ -407,6 +413,26 @@ def _apply_band(band: LightBand, item: object, where: str) -> LightBand:
         low_lux=_int(item, "low_lux", where),
         high_lux=_int(item, "high_lux", where),
     )
+
+
+def _apply_relay_controller(memory: RelayController, data: Data) -> None:
+    outputs = _get(_get(data, "relay_controller", ""), "outputs", "relay_controller")
+    if not isinstance(outputs, list) or len(outputs) != len(memory.outputs):
+        count = len(memory.outputs)
+        msg = f"relay_controller.outputs: expected a list of {count} outputs"
+        raise ConfigError(msg)
+    new_outputs = []
+    for index, (output, item) in enumerate(zip(memory.outputs, outputs, strict=True)):
+        where = f"relay_controller.outputs[{index}]"
+        channel = replace(
+            output.channel,
+            area=_int(item, "area", where),
+            channel=_int(item, "channel", where),
+        )
+        memory.channels[channel.index] = channel
+        area_name = memory.text.get(f"A{channel.area}")
+        new_outputs.append(replace(output, channel=channel, area_name=area_name))
+    memory.outputs = new_outputs
 
 
 def _apply_sensor(memory: Sensor, data: Data) -> None:
@@ -660,6 +686,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         raise ConfigError(msg)
     if isinstance(memory, Sensor):
         _apply_sensor(memory, data)
+    if isinstance(memory, RelayController):
+        _apply_relay_controller(memory, data)
     try:
         result = encode(memory, image)
         if isinstance(memory, Panel) and memory.buttons:

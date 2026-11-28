@@ -12,6 +12,7 @@ what a write to a device needs to send.
 Writable so far:
 
 - every device: the programming stamp;
+- relay controllers: each output's area and logical channel;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
   detector's settings and band limits (not the number of bands or their
@@ -25,12 +26,15 @@ from typing import TYPE_CHECKING, Final
 
 from .container import STAMP_ADDRESS, STAMP_EPOCH
 from .devices import (
+    CHANNEL_RECORD,
+    CHANNEL_SLOT,
     CLOSED_LOOP_UNIT_MS,
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
     SENSOR_SETTINGS_SLOT,
     DeviceMemory,
     LightDetector,
+    RelayController,
     Sensor,
     SensorPreset,
     decode,
@@ -96,6 +100,30 @@ def _put_stamp(patch: _Patch, stamp: datetime | None) -> None:
     seconds = int(delta.total_seconds())
     patch.put(STAMP_ADDRESS, b"\x00")
     patch.uint(STAMP_ADDRESS + 1, seconds, 4, "stamp")
+
+
+CHANNEL_RECORDS_OFFSET: Final = 0x1C
+"""Where the channel records start in the channel section."""
+CHANNEL_AREA_OFFSET: Final = 5
+"""Area, then logical channel, both 16-bit, from this byte of a record."""
+
+
+def _put_relay_channels(
+    patch: _Patch, memory: RelayController, original: RelayController
+) -> None:
+    """Write each output's area and logical channel into its channel record.
+
+    Only those four bytes of a record are written; the rest (including the
+    "duplicate" flag in byte 4) stay as read.
+    """
+    section = original.sections[CHANNEL_SLOT]
+    first = section.address + CHANNEL_RECORDS_OFFSET
+    for channel, before in zip(memory.channels, original.channels, strict=False):
+        if (channel.area, channel.channel) == (before.area, before.channel):
+            continue
+        at = first + CHANNEL_RECORD * before.index + CHANNEL_AREA_OFFSET
+        patch.uint(at, channel.area, 2, f"channel {before.index} area")
+        patch.uint(at + 2, channel.channel, 2, f"channel {before.index} channel")
 
 
 def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:
@@ -218,6 +246,8 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     patch = _Patch(image)
     if memory.stamp != original.stamp:
         _put_stamp(patch, memory.stamp)
+    if isinstance(memory, RelayController) and isinstance(original, RelayController):
+        _put_relay_channels(patch, memory, original)
     if isinstance(memory, Sensor) and isinstance(original, Sensor):
         _put_sensor(patch, memory, original)
     result = Image(bytes(patch.data))

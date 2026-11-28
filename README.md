@@ -156,8 +156,13 @@ relay controllers' area names), which can be changed, added or removed.
 `null` leaves a name as it is; `""` empties it. The strings are stored
 sorted, as System Builder does, and anything after them in the text section
 moves along unchanged. A gateway's text is never rewritten: its section
-holds more than names. Listeners, indicators and sensor programs are still
-read-only. Like the
+holds more than names.
+
+Relay controllers' outputs are writable: each output's `area` and logical
+`channel`, written in place in its channel record (the record's other
+bytes, such as System Builder's "duplicate" flag, stay as they are). Area
+names are the `A<area>` keys in `text`. Listeners, indicators and sensor
+programs are still read-only. Like the
 dumps, the documents describe a real site: keep them out of public places.
 
 ## Editing
@@ -181,7 +186,8 @@ Nothing is rebuilt from scratch: bytes the decoder doesn't understand stay
 as read. `encode` decodes its result and raises `EncodeError` unless that
 gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
-every device; panel buttons (through the YAML configuration); and on sensors
+every device; relay controller outputs' area and logical channel; panel
+buttons (through the YAML configuration); and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
 delay, the resend inhibit period, and the light detector's settings and band
 limits. Unchanged memory encodes to the

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Relay controller outputs' `area` and `channel` are writable in the YAML
+  configuration. Outputs no longer show `area_name` (it's the text's
+  `A<area>` key, shown and edited in `text`), and `channels` lists only the
+  records that aren't outputs.
+
 ## 0.2.0 (2026-11-28)
 
 - Names are writable in the YAML configuration: the device `name`, button
