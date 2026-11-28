@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-11-29)
+
+The YAML output changed (see below), so export again from a dump before
+editing: a document exported by 0.2.0 may be refused. Compile now writes
+more bytes for a button whose function changes (its indicator and its
+channel records' off preset), as System Builder does. All of this was
+tested on hardware.
 
 - Indicators follow the button functions: when a button's `function`
   changes, compiling gives its indicator the mode and preset System Builder
@@ -12,13 +18,11 @@
   the area is off. Without it, every press sent the off preset. Other
   functions get none. `Channel` has a new `off_preset` field, which
   `encode` writes on panels.
-
 - Panel buttons can be pointed at another area: change the `area` (and
   `channel`) in a button's `function`, or at the button's level for a
   button with programs. Both of the button's channel records (13 + n and
   109 + n) are written, as System Builder does. `channels` no longer lists
   those records. The area no longer has to match the old one.
-
 - Relay controller outputs' `area` and `channel` are writable in the YAML
   configuration. Outputs no longer show `area_name` (it's the text's
   `A<area>` key, shown and edited in `text`), and `channels` lists only the
