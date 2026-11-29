@@ -9,6 +9,7 @@ a bus.
 from .container import Header, Section
 from .devices import (
     Button,
+    CascadeRecord,
     Channel,
     DeviceMemory,
     Event,
@@ -52,6 +53,7 @@ from .report import describe, render, to_data
 __all__ = [
     "Branch",
     "Button",
+    "CascadeRecord",
     "Change",
     "Channel",
     "Copy",

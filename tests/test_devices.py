@@ -344,3 +344,64 @@ def test_button_records() -> None:
     memory = decode(panel().image())  # 17 records: too few for the mirrors
     assert isinstance(memory, Panel)
     assert button_records(memory) is None
+
+
+# The playroom corridor (parent, fd:10) and the office's child records (fd:9)
+# from the test site, with the parent's programs moved to 0x36a0.
+UNOCCUPIED = bytes.fromhex("00 fe 00 3c 08 ff 36 a0 02 02 ff ff ff ff ff ff")
+OCCUPIED = bytes.fromhex("02 fe ff ff 08 ff 36 ad 03 03 ff ff ff ff ff ff")
+CHILD = bytes.fromhex("01 fe 00 1e 08 09 ff ff 00 02 04 06 ff ff ff ff")
+CORRIDOR_CODE = recall(0x08, 4, 0x1F4) + END + recall(0x08, 3, 0x64) + END
+
+
+def cascading_panel() -> MemoryBuilder:
+    builder = panel()
+    builder.channels([(20, 0)] * 9 + [(19, 0)] + [(1, 0)] * 7)
+    return builder.cascading(10, 0x3650, [UNOCCUPIED, OCCUPIED, CHILD], CORRIDOR_CODE)
+
+
+def test_area_cascading() -> None:
+    memory = decode(cascading_panel().image())
+    unoccupied, occupied, child = memory.cascading
+    assert (unoccupied.role, unoccupied.time_s, unoccupied.channel) == (
+        "unoccupied",
+        60,
+        8,
+    )
+    assert (unoccupied.presets, unoccupied.parent_channel) == ([(3, 3)], None)
+    assert unoccupied.program is not None
+    first = unoccupied.program[0]
+    assert isinstance(first, RecallPreset)
+    assert (first.preset, first.fade_ms, first.channel) == (4, 5000, 8)
+    assert (occupied.role, occupied.time_s, occupied.presets) == (
+        "occupied",
+        None,
+        [(4, 4)],
+    )
+    assert occupied.program is not None
+    assert occupied.program[0].address == 0x36AD
+    assert (child.role, child.flags, child.time_s) == ("child", 0xFE, 30)
+    assert (child.channel, child.parent_channel, child.program) == (8, 9, None)
+    assert child.presets == [(1, 3), (5, 7)]
+    assert child.presets_text == "1-3, 5-7"
+    assert unoccupied.presets_text == "3"
+
+
+def test_area_cascading_on_a_sensor_and_unknown_types() -> None:
+    builder = sensor()
+    ranges = bytes.fromhex("00 00 02 02 04 04 06 07")
+    builder.cascading(17, 0x7000, [b"\x07" + CHILD[1:8] + ranges])
+    memory = decode(builder.image())
+    assert isinstance(memory, Sensor)
+    (record,) = memory.cascading
+    assert record.role == "type 0x07"
+    assert record.presets_text == "1, 3, 5, 7-8"
+
+
+def test_area_cascading_records_must_fit() -> None:
+    builder = panel()
+    builder.cascading(10, 0x3650, [CHILD])
+    builder.put(0x3650 + 0x12, b"\x00\x09")
+    memory = decode(builder.image())
+    assert memory.cascading == []
+    assert memory.notes == ["area cascading: 9 cascading records don't fit in 0x3650"]

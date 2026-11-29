@@ -96,6 +96,16 @@ class MemoryBuilder:
             self.point(slot, address)
         return self
 
+    def cascading(
+        self, slot: int, address: int, records: list[bytes], code: bytes = b""
+    ) -> MemoryBuilder:
+        """Write an area cascading section: a count at +0x12, records at +0x20."""
+        body = (b"\xfe" + b"\xff" * 12 + b"\x01\xff" + len(records).to_bytes(2)).ljust(
+            0x1D, b"\xff"
+        )
+        body += b"".join(records) + code
+        return self.section(address, DATA, body, slot=slot)
+
     def container(
         self, slot: int, address: int, pointers: list[int], size: int
     ) -> MemoryBuilder:

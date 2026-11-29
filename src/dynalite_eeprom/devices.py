@@ -39,6 +39,8 @@ INDICATOR_SLOT: Final = 4
 SENSOR_SETTINGS_SLOT: Final = 4
 LIGHT_DETECTOR_SLOT: Final = 5
 PANEL_TASK_SLOT: Final = 11
+PANEL_CASCADING_SLOT: Final = 10
+SENSOR_CASCADING_SLOT: Final = 17
 GATEWAY_TASK_SLOT: Final = 19
 
 CHANNEL_RECORD: Final = 14
@@ -180,6 +182,55 @@ class Output:
     area_name: str | None
 
 
+CASCADE_ROLES: Final = {0x00: "unoccupied", 0x01: "child", 0x02: "occupied"}
+"""Area cascading record types. System Builder's "Corridor Linking": a
+parent area gets an unoccupied and an occupied record, each child area a
+child record."""
+CASCADE_RECORD: Final = 16
+CASCADE_FLAGS: Final = 0xFE
+"""The flags byte of every cascading record seen."""
+
+
+@dataclass(frozen=True, slots=True)
+class CascadeRecord:
+    """One record of area cascading (System Builder's "Corridor Linking").
+
+    16 bytes: ``TYPE FLAGS TIME16 LC PARENT_LC PROGRAM16`` then up to four
+    preset ranges as ``FIRST LAST`` pairs (numbered from 0, 0xFF ends the
+    list). Matched against System Builder's Area Cascading tab for the
+    three corridors at the test site, and the heartbeats on the bus (a
+    child sends Area Cascading Synchronise for the parent's area every
+    heartbeat while it's at an occupied preset).
+    """
+
+    role: str
+    """"unoccupied" (parent: after `time_s` without a heartbeat, run
+    `program`), "occupied" (parent: on a heartbeat, run `program`), or
+    "child" (send heartbeats every `time_s`), or "type 0x.." if unknown."""
+    flags: int
+    """0xFE in every record seen."""
+    time_s: int | None
+    """Occupation timeout (unoccupied) or heartbeat timer (child), or None
+    (0xFFFF, the occupied record)."""
+    channel: int
+    """The logical channel record of this device's area: the parent's for
+    the parent's records, the child's for a child record."""
+    parent_channel: int | None
+    """A child record's logical channel record for the parent area."""
+    presets: list[tuple[int, int]]
+    """Preset ranges, numbered from 1 and inclusive: when the parent's
+    records apply (the area is at one of these presets), or which of the
+    child's presets count as occupied."""
+    program: list[Instruction] | None
+    """What the parent does: recall the unoccupied or occupied preset."""
+    raw: bytes
+
+    @property
+    def presets_text(self) -> str:
+        """The preset ranges as System Builder writes them, such as ``1-3, 5-7``."""
+        return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in self.presets)
+
+
 @dataclass(slots=True, kw_only=True)
 class DeviceMemory:
     """What all decoded devices have in common."""
@@ -201,6 +252,8 @@ class DeviceMemory:
     minutes."""
     persistent_names: dict[int, str] = field(default_factory=dict)
     """Names System Builder gave persistent memory entries."""
+    cascading: list[CascadeRecord] = field(default_factory=list)
+    """Area cascading (panels and sensors)."""
     notes: list[str] = field(default_factory=list)
     """Parts that couldn't be decoded, and why."""
 
@@ -490,6 +543,37 @@ def _read_indicators(image: Image, section: Section) -> list[Indicator]:
     return indicators
 
 
+def _read_cascading(image: Image, section: Section) -> list[CascadeRecord]:
+    """Read area cascading: a count at +0x12, records at +0x20, then programs."""
+    count = image.u16(section.address + 0x12)
+    first = section.address + 0x20
+    if first + count * CASCADE_RECORD > section.end:
+        msg = f"{count} cascading records don't fit in 0x{section.address:04x}"
+        raise DecodeError(msg)
+    records = []
+    for index in range(count):
+        raw = image.read(first + index * CASCADE_RECORD, CASCADE_RECORD)
+        time = int.from_bytes(raw[2:4])
+        presets = []
+        for low, high in zip(raw[8::2], raw[9::2], strict=True):
+            if low == BLANK:
+                break
+            presets.append((low + 1, high + 1))
+        records.append(
+            CascadeRecord(
+                role=CASCADE_ROLES.get(raw[0], f"type 0x{raw[0]:02x}"),
+                flags=raw[1],
+                time_s=None if time == NO_POINTER else time,
+                channel=raw[4],
+                parent_channel=None if raw[5] == BLANK else raw[5],
+                presets=presets,
+                program=_program_at(image, int.from_bytes(raw[6:8]), section.end),
+                raw=raw,
+            )
+        )
+    return records
+
+
 def _attempt(memory: DeviceMemory, what: str, read: Callable[[], object]) -> None:
     """Run `read`, noting a `DecodeError` instead of failing the whole device."""
     try:
@@ -695,6 +779,13 @@ def decode(image: Image) -> DeviceMemory:
             memory,
             "channels",
             lambda: memory.channels.extend(_read_channels(image, channels)),
+        )
+    slot = {Panel: PANEL_CASCADING_SLOT, Sensor: SENSOR_CASCADING_SLOT}.get(kind)
+    if slot is not None and (cascading := memory.sections.get(slot)) is not None:
+        _attempt(
+            memory,
+            "area cascading",
+            lambda: memory.cascading.extend(_read_cascading(image, cascading)),
         )
     match memory:
         case Panel():

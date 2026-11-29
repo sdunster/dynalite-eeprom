@@ -227,6 +227,14 @@ is kept as it is. Listeners can be added, changed or removed; the task
 table and code move along. System Builder's documentation suggests about
 six listeners per device. A gateway's listeners are read-only.
 
+Area cascading (System Builder's "Corridor Linking": a corridor stays lit
+while a room off it is in use) is shown as `area_cascading`, read-only. The
+parent area's device has an `unoccupied` record (after `timeout_s` without
+a heartbeat while at `presets`, run `program`) and an `occupied` one (on a
+heartbeat while at `presets`). Each child area's device has a `child`
+record: while the child is at one of `presets`, it sends Area Cascading
+Synchronise for `parent_area` every `heartbeat_s`.
+
 Like the dumps, the documents describe a real site: keep them out of public
 places.
 

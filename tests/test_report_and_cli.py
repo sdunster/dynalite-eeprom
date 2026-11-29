@@ -26,7 +26,7 @@ from dynalite_eeprom.program import (
 )
 
 from .builder import END, MemoryBuilder
-from .test_devices import PACKET, panel, sensor
+from .test_devices import PACKET, cascading_panel, panel, sensor
 
 
 def test_describe_resolves_channels() -> None:
@@ -273,3 +273,16 @@ def test_render_listeners() -> None:
     )
     text = render(decode(gateway.image()))
     assert "  start task 1 on 5c ee 07 10 x x x  (packet pattern)" in text
+
+
+def test_render_area_cascading() -> None:
+    text = render(decode(cascading_panel().image()))
+    assert (
+        "area cascading unoccupied: area 20 all channels at presets 3 after 60 s:"
+        in text
+    )
+    assert "area cascading occupied: area 20 all channels at presets 4:" in text
+    assert (
+        "area cascading child: area 20 all channels, occupied at presets 1-3, 5-7, "
+        "heartbeat every 30 s to parent area 19 all channels"
+    ) in text

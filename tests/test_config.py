@@ -21,7 +21,7 @@ from dynalite_eeprom.config import (
 )
 
 from .builder import DATA, END, MemoryBuilder, recall
-from .test_devices import PACKET, panel, sensor
+from .test_devices import PACKET, cascading_panel, panel, sensor
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,6 +67,7 @@ def _bare_sensor() -> MemoryBuilder:
 
 BUILDERS: list[Callable[[], MemoryBuilder]] = [
     _panel_with_everything,
+    cascading_panel,
     sensor,
     _bare_sensor,
     _relay_controller,
@@ -1038,4 +1039,53 @@ def test_gateway_listeners_cant_be_left_out() -> None:
     data = _document(image)
     del data["gateway"]["listeners"]  # type: ignore[attr-defined]
     with pytest.raises(ConfigError, match=r"gateway.listeners \(missing\)"):
+        compile_config(data, image)
+
+
+def test_export_area_cascading() -> None:
+    image = cascading_panel().image()
+    data = _document(image)
+    records = data["area_cascading"]
+    assert isinstance(records, list)
+    unoccupied, occupied, child = records
+    assert unoccupied == {
+        "role": "unoccupied",
+        "lc": 8,
+        "area": 20,
+        "timeout_s": 60,
+        "presets": "3",
+        "program": ["RecallPreset(LC=8, P=4, F=5)  // area 20", "Null"],
+    }
+    assert "timeout_s" not in occupied
+    assert child == {
+        "role": "child",
+        "lc": 8,
+        "area": 20,
+        "parent_lc": 9,
+        "parent_area": 19,
+        "heartbeat_s": 30,
+        "presets": "1-3, 5-7",
+    }
+    assert "area_cascading" not in _document(panel().image())
+
+
+def test_export_area_cascading_beyond_the_channels() -> None:
+    record = bytes.fromhex("01 ff 00 1e 08 60").ljust(16, b"\xff")
+    builder = panel().cascading(10, 0x3650, [record])
+    records = _document(builder.image())["area_cascading"]
+    assert isinstance(records, list)
+    (child,) = records
+    assert (child["parent_lc"], child["parent_area"], child["presets"]) == (
+        0x60,
+        None,
+        "",
+    )
+    assert child["flags"] == 0xFF
+
+
+def test_area_cascading_is_read_only() -> None:
+    image = cascading_panel().image()
+    data = _document(image)
+    data["area_cascading"][2]["heartbeat_s"] = 60  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"area_cascading\[2\].heartbeat_s"):
         compile_config(data, image)

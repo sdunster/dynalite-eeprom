@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Final, override
 import yaml
 
 from .devices import (
+    CASCADE_FLAGS,
+    CascadeRecord,
     DeviceMemory,
     Gateway,
     Indicator,
@@ -350,6 +352,33 @@ def _relay_controller(memory: RelayController) -> Data:
     }
 
 
+def _cascading(
+    records: Sequence[CascadeRecord],
+    channels: Sequence[Channel],
+    names: AreaNames | None,
+) -> list[Data]:
+    def area(index: int) -> int | None:
+        return channels[index].area if index < len(channels) else None
+
+    items = []
+    for record in records:
+        item: Data = {"role": record.role, "lc": record.channel}
+        item["area"] = area(record.channel)
+        if record.parent_channel is not None:
+            item["parent_lc"] = record.parent_channel
+            item["parent_area"] = area(record.parent_channel)
+        if record.flags != CASCADE_FLAGS:
+            item["flags"] = Hex(record.flags)
+        if record.time_s is not None:
+            key = "heartbeat_s" if record.role == "child" else "timeout_s"
+            item[key] = record.time_s
+        item["presets"] = record.presets_text
+        if record.program is not None:
+            item["program"] = _program(record.program, channels, names)
+        items.append(item)
+    return items
+
+
 def _shown_elsewhere(memory: DeviceMemory) -> set[int]:
     """Channel records the document shows as outputs or button targets."""
     if isinstance(memory, RelayController):
@@ -400,6 +429,8 @@ def to_config(memory: DeviceMemory, names: AreaNames | None = None) -> Data:
                 "tasks": _tasks(memory.tasks, memory.channels, names),
                 "listeners": _listeners(memory.listeners),
             }
+    if memory.cascading:
+        data["area_cascading"] = _cascading(memory.cascading, memory.channels, names)
     if memory.persistent:
         data["persistent"] = {
             index: {"value": Hex(value), "name": memory.persistent_names.get(index)}

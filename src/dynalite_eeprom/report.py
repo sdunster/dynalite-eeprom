@@ -321,6 +321,30 @@ def _relay_controller(memory: RelayController) -> list[str]:
     return lines
 
 
+def _cascading(memory: DeviceMemory) -> list[str]:
+    lines = []
+    for record in memory.cascading:
+        presets = record.presets_text
+        where = _target(memory.channels, record.channel)
+        if record.role == "child":
+            parent = (
+                "?"
+                if record.parent_channel is None
+                else _target(memory.channels, record.parent_channel)
+            )
+            lines.append(
+                f"area cascading child: {where}, occupied at presets {presets}, "
+                f"heartbeat every {record.time_s} s to parent {parent}"
+            )
+            continue
+        after = "" if record.time_s is None else f" after {record.time_s} s"
+        lines.append(
+            f"area cascading {record.role}: {where} at presets {presets}{after}:"
+        )
+        lines.extend(_program(record.program or [], memory.channels, "  "))
+    return lines
+
+
 def render(memory: DeviceMemory) -> str:
     """Describe decoded memory for people."""
     header = memory.header
@@ -347,6 +371,7 @@ def render(memory: DeviceMemory) -> str:
             lines += _tasks(memory.tasks, memory.channels) + _listeners(
                 memory.listeners
             )
+    lines += _cascading(memory)
     for index, value in sorted(memory.persistent.items()):
         named = memory.persistent_names.get(index)
         lines.append(f"${index} = 0x{value:02x}" + (f" ({named})" if named else ""))
