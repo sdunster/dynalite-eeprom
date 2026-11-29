@@ -14,7 +14,8 @@ Writable so far:
 - every device: the programming stamp;
 - relay controllers and panels: channel records' area and logical channel;
   on panels, also their off preset;
-- panels: each button indicator's mode, option byte and preset;
+- panels: each button indicator's mode, option byte, preset, LED flags and
+  brightness levels;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
   detector's settings and band limits (not the number of bands or their
@@ -31,8 +32,10 @@ from .devices import (
     CHANNEL_RECORD,
     CHANNEL_SLOT,
     CLOSED_LOOP_UNIT_MS,
+    INDICATOR_LIGHTS,
     INDICATOR_RECORD,
     INDICATOR_SLOT,
+    LED_DISABLED,
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
     SENSOR_SETTINGS_SLOT,
@@ -152,6 +155,8 @@ def _put_channels(
 
 INDICATOR_BYTES: Final = (
     (1, "mode"),
+    (2, "inactive_level"),
+    (4, "active_level"),
     (5, "option"),
 )
 """The indicator fields that are each one byte of the record, by offset."""
@@ -160,7 +165,7 @@ INDICATOR_BYTES: Final = (
 def _put_indicators(
     patch: _Patch, image: Image, memory: Panel, original: Panel
 ) -> None:
-    """Write changed indicators' mode, option byte and preset.
+    """Write changed indicators' fields.
 
     The preset is in bytes 6 and 7, which are equal on every button but one;
     a record where they differ can't have its preset changed.
@@ -172,6 +177,10 @@ def _put_indicators(
     for indicator, before in zip(memory.indicators, original.indicators, strict=False):
         at = first + INDICATOR_RECORD * (before.number - 1)
         what = f"indicator {before.number}"
+        if indicator.led != before.led:
+            patch.bit(at, LED_DISABLED, not indicator.led)
+        if indicator.lights != before.lights:
+            patch.bit(at, INDICATOR_LIGHTS, indicator.lights)
         for offset, name in INDICATOR_BYTES:
             if (value := getattr(indicator, name)) != getattr(before, name):
                 patch.uint(at + offset, value, 1, f"{what} {name.replace('_', ' ')}")

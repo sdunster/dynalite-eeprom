@@ -44,6 +44,10 @@ GATEWAY_TASK_SLOT: Final = 19
 CHANNEL_RECORD: Final = 14
 BUTTON_RECORD: Final = 9
 INDICATOR_RECORD: Final = 8
+LED_DISABLED: Final = 0x80
+"""Indicator byte 0: System Builder's "LED" set to Disabled."""
+INDICATOR_LIGHTS: Final = 0x01
+"""Indicator byte 0: must be set for the indicator to light."""
 EVENT_NAMES: Final = ("press", "short press", "hold", "release")
 """What each of a button's four program slots seems to run on. Inferred
 from the button types that use them, not confirmed."""
@@ -98,10 +102,22 @@ class Indicator:
 
     An 8-byte record: ``7f MODE 11 00 fe OPTION P P``. System Builder sets
     MODE, OPTION and P from the button's function (see `INDICATOR_DEFAULTS`
-    in `config`); the other bytes are the same on every button seen.
+    in `config`). Byte 0 holds flags (see `led` and `lights`), bytes 2 and 4
+    the brightness levels; byte 3 (0x00 everywhere) is unknown.
     """
 
     number: int
+    led: bool
+    """System Builder's "LED" setting: byte 0 bit 7 clear means Enabled.
+    Seen captured from System Builder, not tested on its own."""
+    lights: bool
+    """Byte 0 bit 0. Clear and the indicator never lights, whatever else is
+    set (tested on hardware). System Builder doesn't show it."""
+    inactive_level: int
+    """Byte 2: the indicator's brightness while inactive, 0-0xFE (0xFE =
+    100 %). 0x11 (System Builder: 7 %) on every button seen."""
+    active_level: int
+    """Byte 4: the brightness while active (0xFE = 100 % everywhere seen)."""
     mode: int
     """Byte 1. Seen: 0x30 recall preset, 0x70 toggle, 0x4F one-touch ramp,
     0x3F custom, 0xFF task or none. On a panel, 0x30 lights the indicator
@@ -461,6 +477,10 @@ def _read_indicators(image: Image, section: Section) -> list[Indicator]:
         indicators.append(
             Indicator(
                 number=index + 1,
+                led=not raw[0] & LED_DISABLED,
+                lights=bool(raw[0] & INDICATOR_LIGHTS),
+                inactive_level=raw[2],
+                active_level=raw[4],
                 mode=raw[1],
                 option=raw[5],
                 preset=None if raw[6] == 0xFF else raw[6] + 1,

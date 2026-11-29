@@ -115,7 +115,7 @@ def test_render_panel() -> None:
     )
     assert "  on hold:" in lines
     assert "indicator 1: mode 0x30, preset 1" in lines
-    assert "indicator 2: mode 0xff" in lines
+    assert "indicator 2: mode 0xff, LED disabled, never lights" in lines
     assert "  task 1" in lines
     assert any(line.startswith("text sub-section at 0x") for line in lines)
 

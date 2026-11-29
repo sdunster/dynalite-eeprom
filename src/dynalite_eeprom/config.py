@@ -49,7 +49,13 @@ from .link import (
     link_tasks,
     link_text,
 )
-from .syntax import ProgramSyntaxError, assemble, format_program
+from .syntax import (
+    ProgramSyntaxError,
+    assemble,
+    format_level,
+    format_program,
+    parse_level,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,7 +75,8 @@ STAMP_KEY: Final = "programmed"
 WRITABLE: Final = """\
 Writable now: the device name, `text`, relay outputs' area and channel,
 panel buttons (label, flags, and a
-`function` or `events` programs), panel indicators (mode and preset; a
+`function` or `events` programs), panel indicators (mode, preset, led,
+lights and brightness levels; a
 button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and program;
@@ -200,6 +207,10 @@ def _indicators(indicators: Sequence[Indicator]) -> list[Data]:
             "number": indicator.number,
             "mode": Hex(indicator.mode),
             "preset": indicator.preset,
+            "led": indicator.led,
+            "lights": indicator.lights,
+            "active_level": format_level(indicator.active_level),
+            "inactive_level": format_level(indicator.inactive_level),
         }
         for indicator in indicators
     ]
@@ -643,6 +654,25 @@ def _follow_functions(memory: Panel, buttons: list[object]) -> None:
             memory.channels[record] = replace(memory.channels[record], off_preset=off)
 
 
+INDICATOR_KEYS: Final = frozenset(
+    {"number", "mode", "preset", "led", "lights", "active_level", "inactive_level"}
+)
+
+
+def _level(data: object, key: str, path: str) -> int:
+    """Read a 0-0xFE level, written as a percentage (``100%``) or a number."""
+    value = _get(data, key, path)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        try:
+            return parse_level(value, f"{path}.{key}")
+        except ProgramSyntaxError as error:
+            raise ConfigError(str(error)) from None
+    msg = f"{path}.{key}: expected a level such as 100% or 0x11, got {value!r}"
+    raise ConfigError(msg)
+
+
 def _edit_indicators(memory: Panel, original: list[Indicator], items: object) -> None:
     """Apply the mode and preset the document gives each indicator."""
     if not isinstance(items, list) or len(items) != len(original):
@@ -653,7 +683,7 @@ def _edit_indicators(memory: Panel, original: list[Indicator], items: object) ->
         if _int(item, "number", where) != before.number:
             msg = f"{where}.number: expected {before.number}"
             raise ConfigError(msg)
-        if unknown := sorted(set(item) - {"number", "mode", "preset"}):
+        if unknown := sorted(set(item) - INDICATOR_KEYS):
             msg = f"{where}: unknown keys {', '.join(map(str, unknown))}"
             raise ConfigError(msg)
         mode = _int(item, "mode", where)
@@ -664,6 +694,13 @@ def _edit_indicators(memory: Panel, original: list[Indicator], items: object) ->
             memory.indicators[index] = replace(
                 memory.indicators[index], mode=mode, preset=preset
             )
+        memory.indicators[index] = replace(
+            memory.indicators[index],
+            led=_bool(item, "led", where),
+            lights=_bool(item, "lights", where),
+            active_level=_level(item, "active_level", where),
+            inactive_level=_level(item, "inactive_level", where),
+        )
 
 
 def _apply_indicators(memory: Panel, data: Data) -> None:

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+The YAML output changed: each indicator in `panel.indicators` has four new
+keys, so export again from a dump before editing.
+
+- Indicators show and write `led` (System Builder's "LED" setting, byte 0
+  bit 7), `lights` (byte 0 bit 0: when clear the indicator never lights,
+  tested on hardware; System Builder doesn't show it), and `active_level`
+  and `inactive_level` (bytes 4 and 2). `Indicator` has the same four new
+  fields, `show` notes an indicator whose LED is disabled or never lights,
+  and `syntax.parse_level` is public.
+
 ## 0.3.0 (2026-11-29)
 
 The YAML output changed (see below), so export again from a dump before

@@ -356,3 +356,21 @@ def test_indicators_follow_the_button_functions() -> None:
         ("fd-021", 1, "7f3f1100feff0000"),
         ("fd-021", 6, "7e701100fe000303"),
     ]
+
+
+def test_indicator_leds_and_levels() -> None:
+    dumps, _ = _site()
+    seen, unlit = 0, []
+    for path in sorted(dumps.values()):
+        memory = decode(Image.from_file(path))
+        if not isinstance(memory, Panel):
+            continue
+        for indicator in memory.indicators:
+            assert indicator.led, (path, indicator.number)
+            assert (indicator.inactive_level, indicator.active_level) == (0x11, 0xFE)
+            if not indicator.lights:
+                unlit.append((path.name[:6], indicator.number))
+            seen += 1
+    assert seen > 100
+    # The ensuite fan's LED, fixed on the panel since this snapshot.
+    assert unlit == [("fd-021", 6)]

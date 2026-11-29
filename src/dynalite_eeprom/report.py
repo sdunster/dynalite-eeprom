@@ -251,8 +251,10 @@ def _panel(memory: Panel) -> list[str]:
             lines.extend(_program(event.program, memory.channels, "    "))
     for indicator in memory.indicators:
         preset = f", preset {indicator.preset}" if indicator.preset else ""
+        flags = "" if indicator.led else ", LED disabled"
+        flags += "" if indicator.lights else ", never lights"
         lines.append(
-            f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}"
+            f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}{flags}"
         )
     return lines + _tasks(memory.tasks, memory.channels) + _listeners(memory.listeners)
 

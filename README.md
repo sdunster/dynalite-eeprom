@@ -163,6 +163,13 @@ it: the panel uses it to know the area is off, and without it a toggle
 only ever sends the off preset. An indicator's `mode` and `preset` can
 also be edited in `panel.indicators`, and an edit there wins.
 
+Each indicator also shows, writable: `led` (System Builder's "LED"
+setting), `lights` (byte 0 bit 0: when it's false the indicator never
+lights, and System Builder doesn't show this bit), and `active_level` and
+`inactive_level`, the brightness while active and inactive (System Builder
+gives `100%` and 7 %, stored as `0x11`). Levels are written like program
+levels: a percentage where it's exact, otherwise the raw byte.
+
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)
 and program, and unlisted tasks are left empty. They're laid out as System
 Builder does: the startup program, then tasks 1-64 back to back, with the
@@ -206,7 +213,7 @@ gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
 every device; relay controller outputs' area and logical channel; panel
 buttons (through the YAML configuration); panel indicators' mode, option
-byte and preset; and on sensors
+byte, preset, LED flags and brightness levels; and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
 delay, the resend inhibit period, and the light detector's settings and band
 limits. Unchanged memory encodes to the
@@ -220,7 +227,7 @@ and keep the dump it came from so the device can be restored.
 | Device | Decoded |
 |---|---|
 | All but the DALI controller | Header (device code, box, firmware, model ID, PCB version), the time System Builder last wrote it, the section directory, name and other `key=value` text |
-| Antumbra panels (0xfd) | Each button's programs per event, with logical channels resolved to areas; button labels; indicator mode and preset; local tasks |
+| Antumbra panels (0xfd) | Each button's programs per event, with logical channels resolved to areas; button labels; indicator mode, preset, LED flags and brightness; local tasks |
 | Relay controllers (0x4c) | Each output's area and logical channel, with area names |
 | Sensors (0xb3) | Motion area, no-motion timeout, motion LED, light detector band count |
 | PDEG gateways (0xdc) | Tasks, with their names |

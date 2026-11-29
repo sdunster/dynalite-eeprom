@@ -50,7 +50,7 @@ def panel() -> MemoryBuilder:
         0x3200,
         [
             bytes.fromhex("7f 30 11 00 fe ff 00 00"),
-            bytes.fromhex("7f ff 11 00 fe ff ff ff"),
+            bytes.fromhex("fe ff 20 00 80 ff ff ff"),
         ],
     )
     builder.tasks(11, 0x4400, [PACKET + END, b"\x00", None, b"\x00", b"\x00"])
@@ -87,6 +87,9 @@ def test_panel() -> None:
         (1, 0x30, 0xFF, 1),
         (2, 0xFF, 0xFF, None),
     ]
+    assert [
+        (i.led, i.lights, i.inactive_level, i.active_level) for i in memory.indicators
+    ] == [(True, True, 0x11, 0xFE), (False, False, 0x20, 0x80)]
     # Task 2 is empty, task 3 has no pointer, and task 5 is empty with its
     # default name: all left out. Task 4 is empty but named, so it's kept.
     task, named = memory.tasks

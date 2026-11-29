@@ -365,7 +365,12 @@ def test_button_function_edit() -> None:
     assert [c.data for c in changes(image, result)] == [b"\x03", b"\x02\x02"]
     exported = to_config(decode(result))["panel"]
     assert exported["buttons"][0]["function"]["preset"] == 3  # type: ignore[index]
-    assert exported["indicators"][0] == {"number": 1, "mode": 0x30, "preset": 3}  # type: ignore[index]
+    assert exported["indicators"][0] == {  # type: ignore[index]
+        "number": 1,
+        "mode": 0x30,
+        "preset": 3,
+        **INDICATOR_LEVELS,
+    }
 
 
 def test_button_events_edit_moves_later_programs() -> None:
@@ -676,6 +681,13 @@ def test_retarget_refused_for_a_shared_record() -> None:
 
 INDICATORS: Final = 0x3218
 """Where `_indicator_panel`'s indicator records start."""
+INDICATOR_LEVELS: Final[Data] = {
+    "led": True,
+    "lights": True,
+    "active_level": "100%",
+    "inactive_level": "0x11",
+}
+"""What every indicator in these tests has besides its mode and preset."""
 
 
 def _indicator_panel() -> MemoryBuilder:
@@ -804,7 +816,34 @@ def test_indicator_edit() -> None:
     result = compile_config(data, image)
     assert _indicator_bytes(result, 2) == "7f 70 11 00 fe ff ff ff"
     exported = to_config(decode(result))["panel"]["indicators"][1]  # type: ignore[index]
-    assert exported == {"number": 2, "mode": 0x70, "preset": None}
+    assert exported == {"number": 2, "mode": 0x70, "preset": None, **INDICATOR_LEVELS}
+
+
+@pytest.mark.parametrize(
+    ("changes", "record"),
+    [
+        ({"led": False}, "ff 30 11 00 fe ff 01 01"),
+        ({"lights": False}, "7e 30 11 00 fe ff 01 01"),
+        ({"active_level": "50%", "inactive_level": 0}, "7f 30 00 00 7f ff 01 01"),
+        ({"inactive_level": "0x20"}, "7f 30 20 00 fe ff 01 01"),
+    ],
+)
+def test_indicator_led_and_level_edits(changes: Data, record: str) -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    data["panel"]["indicators"][1].update(changes)  # type: ignore[index]
+    result = compile_config(data, image)
+    assert _indicator_bytes(result, 2) == record
+    assert _indicator_bytes(result, 1) == _indicator_bytes(image, 1)
+
+
+def test_an_indicator_that_never_lights_round_trips() -> None:
+    builder = _indicator_panel()
+    builder.put(INDICATORS, bytes.fromhex("7e"))
+    image = builder.image()
+    data = _document(image)
+    assert data["panel"]["indicators"][0]["lights"] is False  # type: ignore[index]
+    assert compile_config(data, image).data == image.data
 
 
 def test_indicator_edit_wins_over_a_new_function() -> None:
@@ -832,6 +871,12 @@ def test_indicators_cant_be_left_out() -> None:
         (lambda i: i[0].update(colour=1), r"indicators\[0\]: unknown keys colour"),
         (lambda i: i[0].update(mode="x"), r"indicators\[0\].mode: expected a whole"),
         (lambda i: i[0].update(mode=256), "indicator 1 mode: 256 doesn't fit"),
+        (lambda i: i[0].update(led=1), r"indicators\[0\].led: expected true"),
+        (lambda i: i[0].pop("lights"), r"indicators\[0\].lights: missing"),
+        (lambda i: i[0].update(active_level=None), "active_level: expected a level"),
+        (lambda i: i[0].update(active_level="x%"), "active_level: expected a numb"),
+        (lambda i: i[0].update(active_level="101%"), r"outside 0-100%"),
+        (lambda i: i[0].update(active_level=256), "active level: 256 doesn't fit"),
         (lambda i: i[0].update(preset=0), "indicator 1 preset: 0 isn't from 1 to 255"),
         (lambda i: i[2].update(preset=2), "indicator 3: can't change the preset"),
     ],
