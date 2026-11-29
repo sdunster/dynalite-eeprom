@@ -42,6 +42,9 @@ keys, so export again from a dump before editing.
   in the YAML (read-only: `broadcast`, `flags`, `min_trigger_s`,
   `max_trigger_s`, `delta_c`), `Panel.temperature` (new
   `PanelTemperature`), and a line in `show`.
+- A panel's proximity sensor timeout (`panel.proximity_timeout_s`, slot 6
+  +0x16) and Lightwash area (`panel.lightwash_area`, channel record 2) are
+  shown, read-only; `Panel.proximity_timeout_s`, and a line in `show`.
 - A gateway's tasks compare as assembled programs, so comments in them no
   longer count as edits.
 

@@ -27,6 +27,7 @@ import yaml
 
 from .devices import (
     CASCADE_FLAGS,
+    LIGHTWASH_RECORD,
     CascadeRecord,
     DeviceMemory,
     Gateway,
@@ -280,6 +281,10 @@ def _panel(memory: Panel, names: AreaNames | None) -> Data:
         "indicators": _indicators(memory.indicators),
         "tasks": _tasks(memory.tasks, channels, names),
         "listeners": _listeners(memory.listeners),
+        "proximity_timeout_s": memory.proximity_timeout_s,
+        "lightwash_area": memory.channels[LIGHTWASH_RECORD].area
+        if len(memory.channels) > LIGHTWASH_RECORD
+        else None,
         "temperature": None
         if memory.temperature is None
         else {

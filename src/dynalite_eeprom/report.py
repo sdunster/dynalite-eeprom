@@ -256,6 +256,8 @@ def _panel(memory: Panel) -> list[str]:
         lines.append(
             f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}{flags}"
         )
+    if memory.proximity_timeout_s is not None:
+        lines.append(f"proximity timeout: {memory.proximity_timeout_s} s")
     if (temperature := memory.temperature) is not None:
         state = "on" if temperature.broadcast else "off"
         lines.append(

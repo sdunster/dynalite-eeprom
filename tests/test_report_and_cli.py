@@ -294,3 +294,9 @@ def test_render_panel_temperature() -> None:
         "temperature: broadcast on, every 30-900 s on a change of 0.2 °C (flags 0xfc)"
         in text
     )
+
+
+def test_render_proximity_timeout() -> None:
+    body = bytes.fromhex("ff" * 13 + "01 fe 0e 80 0e f6 00 05")
+    builder = panel().section(0x0E60, 0x01, body, slot=6, size=0xB4)
+    assert "proximity timeout: 5 s" in render(decode(builder.image()))

@@ -430,3 +430,13 @@ def test_panel_temperature() -> None:
     bare = decode(panel().image())
     assert isinstance(bare, Panel)
     assert bare.temperature is None
+
+
+def test_panel_proximity_timeout() -> None:
+    body = bytes.fromhex("ff" * 13 + "01 fe 0e 80 0e f6 00 07")
+    memory = decode(panel().section(0x0E60, 0x01, body, slot=6, size=0xB4).image())
+    assert isinstance(memory, Panel)
+    assert memory.proximity_timeout_s == 7
+    bare = decode(panel().image())
+    assert isinstance(bare, Panel)
+    assert bare.proximity_timeout_s is None
