@@ -194,7 +194,16 @@ System Builder packs them straight after the preset (or band) records, in
 order, and the section ends at the last program byte; every sensor at the
 test site relinks to the same bytes. A sensor is only relinked when a
 program changes. The number of presets and bands, and whether a preset is
-enabled, can't be changed yet. Listeners are still read-only.
+enabled, can't be changed yet.
+
+A panel's listeners start or stop a task when a matching message arrives.
+They're written in System Builder's syntax, `{task: 1, listen: 'Start(A=241,
+P=1)'}`, `Stop(…)` likewise, or a 7-byte pattern with `x` for any value:
+`Start(0x1c, 0xf3, x, 0x63, x, x, 0xff)`. A text listener has no syntax
+here (its pattern text hasn't been found) and shows as `{raw: …}`, which
+is kept as it is. Listeners can be added, changed or removed; the task
+table and code move along. System Builder's documentation suggests about
+six listeners per device. A gateway's listeners are read-only.
 
 Like the dumps, the documents describe a real site: keep them out of public
 places.

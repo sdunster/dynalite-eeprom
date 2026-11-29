@@ -51,6 +51,7 @@ from .link import (
     link_tasks,
     link_text,
 )
+from .listeners import ENTRY_SIZE, format_listener, parse_listener
 from .syntax import (
     ProgramSyntaxError,
     assemble,
@@ -81,8 +82,9 @@ panel buttons (label, flags, and a
 lights and brightness levels; a
 button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
-its off preset in its channel records), panel tasks (number, name and program;
-listeners stay as they are),
+its off preset in its channel records), panel tasks (number, name and
+program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
+syntax, or a raw entry),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each enabled preset's timeout_s, on_motion and on_no_motion programs, and
 the light settings and each band's limits and actions (not the number of
@@ -194,15 +196,49 @@ def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[Data]:
 
 
 def _listeners(listeners: Sequence[Listener]) -> list[Data]:
-    return [
-        {
-            "kind": listener.kind,
-            "task": listener.task,
-            "mask": Hex(listener.mask),
-            "pattern": listener.pattern.hex(" "),
-        }
-        for listener in listeners
-    ]
+    """Each listener in System Builder's syntax, or as its raw entry."""
+    result: list[Data] = []
+    for listener in listeners:
+        text = format_listener(listener)
+        if text is None:
+            result.append(Inline(raw=listener.raw.hex(" ")))
+        else:
+            result.append(Inline(task=listener.task, listen=text))
+    return result
+
+
+def _listener_entries(items: object, where: str) -> list[bytes]:
+    """Return the 16-byte entries for the document's listeners."""
+    if not isinstance(items, list):
+        msg = f"{where}: expected a list of listeners"
+        raise ConfigError(msg)
+    entries = []
+    for index, item in enumerate(items):
+        path = f"{where}[{index}]"
+        if isinstance(item, dict) and set(item) == {"raw"}:
+            raw = item["raw"]
+            try:
+                entry = bytes.fromhex(raw) if isinstance(raw, str) else b""
+            except ValueError:
+                entry = b""
+            if len(entry) != ENTRY_SIZE:
+                msg = f"{path}.raw: expected {ENTRY_SIZE} bytes in hex"
+                raise ConfigError(msg)
+            entries.append(entry)
+            continue
+        if not isinstance(item, dict) or set(item) != {"task", "listen"}:
+            msg = f"{path}: expected task and listen, or raw"
+            raise ConfigError(msg)
+        text = item["listen"]
+        if not isinstance(text, str):
+            msg = f"{path}.listen: expected text, got {text!r}"
+            raise ConfigError(msg)
+        try:
+            entries.append(parse_listener(text, _int(item, "task", path)))
+        except ProgramSyntaxError as error:
+            msg = f"{path}: {error}"
+            raise ConfigError(msg) from error
+    return entries
 
 
 def _indicators(indicators: Sequence[Indicator]) -> list[Data]:
@@ -984,8 +1020,28 @@ def _canonical_sensor(sensor: Data) -> Data:
     return sensor
 
 
+def _canonical_listeners(where: Data) -> None:
+    """Replace the listeners in `where` with their entries, for comparing.
+
+    So listeners that differ only in spacing or number style compare equal.
+    Left as they are if they don't parse (they're then reported as changed).
+    """
+    if "listeners" not in where:
+        return
+    try:
+        where["listeners"] = [
+            e.hex(" ") for e in _listener_entries(where["listeners"], "listeners")
+        ]
+    except ConfigError:
+        return
+
+
 def _comparable(data: Data) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
+    for key in ("panel", "gateway"):
+        if isinstance(part := result.get(key), dict):
+            result[key] = part = dict(part)
+            _canonical_listeners(part)
     if isinstance(sensor := result.get("sensor"), dict):
         result["sensor"] = _canonical_sensor(sensor)
     panel = result.get("panel")
@@ -1024,7 +1080,11 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         if isinstance(memory, Panel) and memory.buttons:
             result = link_buttons(result, _button_programs(memory, data))
         if isinstance(memory, Panel) and TASK_SLOT in memory.sections:
-            result = link_tasks(result, _task_programs(data))
+            panel = _get(data, "panel", "")
+            listeners = _listener_entries(
+                _get(panel, "listeners", "panel"), "panel.listeners"
+            )
+            result = link_tasks(result, _task_programs(data), listeners)
         if isinstance(memory, Sensor):
             result = _link_sensor(result, memory, data)
         if (text := _wanted_text(memory, data)) != memory.text:

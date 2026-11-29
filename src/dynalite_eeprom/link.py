@@ -282,32 +282,38 @@ def _old_tasks(
     return read(layout.code), [(p, read(p)) for p in pointers]
 
 
-def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
-    """Return `image` with the panel's tasks laid out anew.
-
-    `tasks` maps task numbers (1-64) to program text; tasks not in it are
-    left empty (``Null``). Listeners and the startup program are kept as
-    they are. A panel without tasks gets System Builder's 64-entry table.
-    Raises `LinkError` for a task number out of range, a program that
-    doesn't assemble, or tasks that don't fit before the next section.
-    """
-    memory = decode(image)
-    if not isinstance(memory, Panel):
-        msg = "only panels are supported"
-        raise LinkError(msg)
-    layout = _task_layout(image, memory)
-    if bad := [n for n in tasks if not 1 <= n <= TASK_COUNT]:
-        msg = f"task numbers must be 1-{TASK_COUNT}, not {', '.join(map(str, bad))}"
-        raise LinkError(msg)
-    startup, old = _old_tasks(image, layout)
-    if layout.code is None and not tasks:
-        return image  # still no tasks: leave the empty form alone
-    count = max(layout.count, TASK_COUNT)
-    table = layout.listeners + LIST_HEADER + LISTENER_ENTRY * layout.listener_count
-    if table != layout.table:
+def _listener_entries(
+    image: Image, layout: _TaskLayout, listeners: Sequence[bytes] | None
+) -> Sequence[bytes]:
+    """Return the listener entries to write: the old ones, or `listeners`."""
+    if layout.table != (
+        layout.listeners + LIST_HEADER + LISTENER_ENTRY * layout.listener_count
+    ):
         msg = "the task table isn't straight after the listeners"
         raise LinkError(msg)
-    code_start = table + LIST_HEADER + 2 * count
+    if listeners is None:
+        first = layout.listeners + LIST_HEADER
+        return [
+            image.read(first + LISTENER_ENTRY * i, LISTENER_ENTRY)
+            for i in range(layout.listener_count)
+        ]
+    for listener in listeners:
+        if len(listener) != LISTENER_ENTRY or listener[0] != BLANK:
+            msg = (
+                f"listener entries are 16 bytes starting 0xFF, not {listener.hex(' ')}"
+            )
+            raise LinkError(msg)
+    return listeners
+
+
+def _pack_tasks(
+    tasks: Mapping[int, Sequence[str]],
+    old: Sequence[tuple[int, bytes]],
+    startup: bytes,
+    count: int,
+    code_start: int,
+) -> tuple[bytes, bytes]:
+    """Assemble the tasks after the startup program; return the table and code."""
     code = bytearray(startup)
     pointers = bytearray()
     for number in range(1, count + 1):
@@ -331,6 +337,41 @@ def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
             raise LinkError(msg)
         pointers += address.to_bytes(2)
         code += program
+    return bytes(pointers), bytes(code)
+
+
+def link_tasks(
+    image: Image,
+    tasks: Mapping[int, Sequence[str]],
+    listeners: Sequence[bytes] | None = None,
+) -> Image:
+    """Return `image` with the panel's tasks laid out anew.
+
+    `tasks` maps task numbers (1-64) to program text; tasks not in it are
+    left empty (``Null``). `listeners` gives the listener entries (16 bytes
+    each, see `listeners.entry`), or None to keep them as they are; the task
+    table and code follow them, as System Builder lays them out. The startup
+    program is kept as it is. A panel without tasks gets System Builder's
+    64-entry table. Raises `LinkError` for a task number out of range, a
+    program that doesn't assemble, a malformed listener entry, or tasks that
+    don't fit before the next section.
+    """
+    memory = decode(image)
+    if not isinstance(memory, Panel):
+        msg = "only panels are supported"
+        raise LinkError(msg)
+    layout = _task_layout(image, memory)
+    if bad := [n for n in tasks if not 1 <= n <= TASK_COUNT]:
+        msg = f"task numbers must be 1-{TASK_COUNT}, not {', '.join(map(str, bad))}"
+        raise LinkError(msg)
+    entries = _listener_entries(image, layout, listeners)
+    startup, old = _old_tasks(image, layout)
+    if layout.code is None and not tasks and not entries:
+        return image  # still no tasks or listeners: leave the empty form alone
+    count = max(layout.count, TASK_COUNT)
+    table = layout.listeners + LIST_HEADER + LISTENER_ENTRY * len(entries)
+    code_start = table + LIST_HEADER + 2 * count
+    pointers, code = _pack_tasks(tasks, old, startup, count, code_start)
     end = code_start + len(code)
     if end > layout.limit:
         msg = (
@@ -342,7 +383,11 @@ def link_tasks(image: Image, tasks: Mapping[int, Sequence[str]]) -> Image:
     data = bytearray(image.data)
     base = layout.section
     data[base + 1 : base + 3] = (end - base).to_bytes(2)
+    data[base + 0x14 : base + 0x16] = table.to_bytes(2)
     data[base + 0x16 : base + 0x18] = code_start.to_bytes(2)
+    data[layout.listeners + 1 : layout.listeners + 3] = len(entries).to_bytes(2)
+    data[layout.listeners + LIST_HEADER : table] = b"".join(entries)
+    data[table : table + LIST_HEADER] = image.read(layout.table, LIST_HEADER)
     data[table + 1 : table + 3] = count.to_bytes(2)
     data[table + LIST_HEADER : code_start] = pointers
     data[code_start:end] = code

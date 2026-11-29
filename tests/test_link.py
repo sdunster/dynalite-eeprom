@@ -17,6 +17,7 @@ from dynalite_eeprom.link import (
     link_tasks,
     link_text,
 )
+from dynalite_eeprom.listeners import format_listener, parse_listener
 from dynalite_eeprom.syntax import format_program
 
 from .builder import CONTAINER, DATA, END, MemoryBuilder, recall
@@ -467,3 +468,66 @@ def test_bands_must_end_the_light_section() -> None:
     builder.put(LIGHT + 0x12, (0x0640).to_bytes(2))  # closed loop after open loop
     with pytest.raises(LinkError, match="open-loop settings aren't the last part"):
         link_light_bands(builder.image(), [None, None])
+
+
+def _listener_panel() -> Image:
+    builder = MemoryBuilder()
+    start = bytes.fromhex("ff 10 01 15 1c f1 0a 00 00 00 ff")
+    builder.tasks(11, TASKS, [PACKET + END, END], listeners=[start])
+    builder.section(0x4850, 0x01, b"", slot=20, size=0x10)
+    return builder.image()
+
+
+def test_listeners_relink_to_the_same_bytes() -> None:
+    image = _listener_panel()
+    memory = decode(image)
+    assert isinstance(memory, Panel)
+    entries = [listener.raw for listener in memory.listeners]
+    assert link_tasks(image, _tasks(image), entries).data == image.data
+
+
+def test_added_listeners_move_the_task_table_and_code() -> None:
+    image = _listener_panel()
+    tasks = _tasks(image)
+    entries = [
+        parse_listener("Start(A=241, P=1)", 1),
+        parse_listener("Stop(A=241, P=4)", 1),
+        parse_listener("Start(A=7, P=3)", 2),
+    ]
+    linked = link_tasks(image, tasks, entries)
+    memory = decode(linked)
+    assert isinstance(memory, Panel)
+    assert [format_listener(listener) for listener in memory.listeners] == [
+        "Start(A=241, P=1)",
+        "Stop(A=241, P=4)",
+        "Start(A=7, P=3)",
+    ]
+    assert _tasks(linked) == tasks
+    table = TASKS + 0x30 + 3 * 16
+    assert linked.u16(TASKS + 0x14) == table
+    assert linked.data[table : table + 3] == b"\xff\x00\x40"
+    assert linked.u16(TASKS + 0x16) == table + 0x10 + 128
+    # Removing them all moves everything back.
+    emptied = link_tasks(linked, tasks, [])
+    assert emptied.u16(TASKS + 0x14) == TASKS + 0x30
+    assert _tasks(emptied) == tasks
+
+
+def test_a_listener_on_a_panel_without_tasks() -> None:
+    linked = link_tasks(_task_panel(), {}, [parse_listener("Start(A=5, P=1)", 1)])
+    memory = decode(linked)
+    assert isinstance(memory, Panel)
+    assert [listener.task for listener in memory.listeners] == [1]
+    assert linked.u16(TASKS + 0x41) == 64  # the table, after one entry
+
+
+def test_bad_listener_entries() -> None:
+    with pytest.raises(LinkError, match="listener entries are 16 bytes"):
+        link_tasks(_listener_panel(), {}, [b"\x00" * 16])
+    with pytest.raises(LinkError, match="listener entries are 16 bytes"):
+        link_tasks(_listener_panel(), {}, [b"\xff" * 8])
+
+
+def test_a_panel_without_tasks_or_listeners_stays_empty() -> None:
+    image = _task_panel()
+    assert link_tasks(image, {}, []).data == image.data

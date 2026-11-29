@@ -125,12 +125,7 @@ def test_export_shows_the_device() -> None:
     (task,) = data["panel"]["tasks"]
     assert (task["number"], task["name"]) == (1, "Bye")
     (listener,) = data["panel"]["listeners"]
-    assert listener == {
-        "kind": "start",
-        "task": 1,
-        "mask": 0x15,
-        "pattern": "1c f1 0a 00 00 00 ff",
-    }
+    assert listener == {"task": 1, "listen": "Start(A=241, P=1)"}
 
 
 def test_export_function_with_a_join() -> None:
@@ -971,4 +966,76 @@ def test_bad_sensor_programs(edit: Callable[[Data], object], message: str) -> No
     data = _document(image)
     edit(data)
     with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def _listeners(data: Data) -> list[Data]:
+    listeners = data["panel"]["listeners"]  # type: ignore[index]
+    assert isinstance(listeners, list)
+    return listeners
+
+
+def test_listener_edits() -> None:
+    image, data = _panel_document()
+    listeners = _listeners(data)
+    listeners[0]["listen"] = "Start(A=7,P=3)"  # spacing doesn't matter
+    listeners.append({"task": 1, "listen": "Stop(0x1c, 7, x, 0x03, x, x, x)"})
+    listeners.append({"raw": "ff 13 01 ff 00 00 81 ff ff ff ff ff ff ff ff ff"})
+    exported = _listeners(to_config(decode(compile_config(data, image))))
+    assert exported == [
+        {"task": 1, "listen": "Start(A=7, P=3)"},
+        {"task": 1, "listen": "Stop(0x1c, 0x07, x, 0x03, x, x, x)"},
+        {"raw": "ff 13 01 ff 00 00 81 ff ff ff ff ff ff ff ff ff"},
+    ]
+
+
+def test_listeners_can_be_removed() -> None:
+    image, data = _panel_document()
+    data["panel"]["listeners"] = []  # type: ignore[index]
+    result = compile_config(data, image)
+    assert _listeners(to_config(decode(result))) == []
+    assert _document(result)["panel"]["tasks"] == data["panel"]["tasks"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("listeners", "message"),
+    [
+        ({}, "panel.listeners: expected a list of listeners"),
+        ([{"task": 1}], r"listeners\[0\]: expected task and listen, or raw"),
+        (["Start(A=1, P=1)"], r"listeners\[0\]: expected task and listen, or raw"),
+        ([{"task": 1, "listen": 5}], r"listeners\[0\].listen: expected text"),
+        ([{"task": "x", "listen": "Start(A=1, P=1)"}], r"\[0\].task: expected a whole"),
+        ([{"task": 1, "listen": "Start(A=1)"}], r"listeners\[0\]: missing argument"),
+        ([{"raw": "ff 10"}], r"listeners\[0\].raw: expected 16 bytes in hex"),
+        ([{"raw": "zz"}], r"listeners\[0\].raw: expected 16 bytes in hex"),
+        ([{"raw": 5}], r"listeners\[0\].raw: expected 16 bytes in hex"),
+    ],
+)
+def test_bad_listeners(listeners: object, message: str) -> None:
+    image, data = _panel_document()
+    data["panel"]["listeners"] = listeners  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def test_gateway_listeners_stay_read_only() -> None:
+    image = _gateway().image()
+    data = _document(image)
+    gateway = data["gateway"]
+    assert isinstance(gateway, dict)
+    gateway["listeners"] = [{"task": 1, "listen": "Start(A=9, P=9)"}]
+    with pytest.raises(
+        ConfigError, match=r"can't write these \(yet\): gateway.listeners"
+    ):
+        compile_config(data, image)
+    gateway["listeners"] = [{"task": 1, "listen": "Start(A=)"}]  # unparsable
+    with pytest.raises(ConfigError, match=r"gateway\.listeners"):
+        compile_config(data, image)
+
+
+def test_gateway_listeners_cant_be_left_out() -> None:
+    image = _gateway().image()
+    data = _document(image)
+    del data["gateway"]["listeners"]  # type: ignore[attr-defined]
+    with pytest.raises(ConfigError, match=r"gateway.listeners \(missing\)"):
         compile_config(data, image)

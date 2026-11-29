@@ -17,6 +17,14 @@ keys, so export again from a dump before editing.
   `link.link_light_bands`). A sensor is only relinked when one of its
   programs changes. A document with the wrong number of presets or bands is
   now refused with that message rather than listed as unwritable.
+- Listeners are shown in System Builder's syntax (`listen: Start(A=241,
+  P=1)`, `Stop(…)`, or the 7-byte form with `x` wildcards), or as a `raw`
+  entry when there is no syntax for it (text listeners). They replace the
+  `kind`/`mask`/`pattern` fields. On panels they're writable: listeners
+  can be added, changed or removed, and the task table and code move to
+  follow them as System Builder lays them out (`link_tasks` takes a new
+  `listeners` argument). New module `listeners` (`format_listener`,
+  `parse_listener`, `entry`).
 
 ## 0.3.0 (2026-11-29)
 
