@@ -150,6 +150,13 @@ def _put_channels(
             patch.put(record + CHANNEL_OFF_PRESET_OFFSET, bytes((value,)))
 
 
+INDICATOR_BYTES: Final = (
+    (1, "mode"),
+    (5, "option"),
+)
+"""The indicator fields that are each one byte of the record, by offset."""
+
+
 def _put_indicators(
     patch: _Patch, image: Image, memory: Panel, original: Panel
 ) -> None:
@@ -165,22 +172,25 @@ def _put_indicators(
     for indicator, before in zip(memory.indicators, original.indicators, strict=False):
         at = first + INDICATOR_RECORD * (before.number - 1)
         what = f"indicator {before.number}"
-        if indicator.mode != before.mode:
-            patch.uint(at + 1, indicator.mode, 1, f"{what} mode")
-        if indicator.option != before.option:
-            patch.uint(at + 5, indicator.option, 1, f"{what} option")
+        for offset, name in INDICATOR_BYTES:
+            if (value := getattr(indicator, name)) != getattr(before, name):
+                patch.uint(at + offset, value, 1, f"{what} {name.replace('_', ' ')}")
         if indicator.preset != before.preset:
             if before.raw[6] != before.raw[7]:
                 msg = f"{what}: can't change the preset: bytes 6 and 7 differ"
                 raise EncodeError(msg)
-            if indicator.preset is None:
-                value = BLANK
-            elif 1 <= indicator.preset <= BLANK:
-                value = indicator.preset - 1
-            else:
-                msg = f"{what} preset: {indicator.preset} isn't from 1 to {BLANK}"
-                raise EncodeError(msg)
+            value = _indicator_preset(indicator.preset, what)
             patch.put(at + 6, bytes((value, value)))
+
+
+def _indicator_preset(preset: int | None, what: str) -> int:
+    """Return the byte that stores an indicator's preset (BLANK for none)."""
+    if preset is None:
+        return BLANK
+    if 1 <= preset <= BLANK:
+        return preset - 1
+    msg = f"{what} preset: {preset} isn't from 1 to {BLANK}"
+    raise EncodeError(msg)
 
 
 def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:

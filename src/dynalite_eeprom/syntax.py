@@ -322,15 +322,16 @@ def _channel(arguments: dict[str, str]) -> bytes:
     return bytes((LITERAL,)) + _fits(_int(arguments["LC"], "LC"), 2, "LC")
 
 
-def _parse_level(text: str) -> int:
+def parse_level(text: str, what: str = "L") -> int:
+    """Parse a level written by `format_level`: a percentage, or a number."""
     if text.endswith("%"):
-        percent = _int(text[:-1], "L")
+        percent = _int(text[:-1], what)
         level = round(percent * FULL_LEVEL / 100)
         if not 0 <= percent <= 100:
-            msg = f"L: {text} is outside 0-100%"
+            msg = f"{what}: {text} is outside 0-100%"
             raise ProgramSyntaxError(msg)
         return level
-    return _int(text, "L")
+    return _int(text, what)
 
 
 def _recall_call(args: str) -> bytes:
@@ -355,7 +356,7 @@ def _ramp_call(args: str) -> bytes:
         + _join_byte(a)
         + _channel(a)
         + bytes((LITERAL,))
-        + _fits(_parse_level(a["L"]), 1, "L")
+        + _fits(parse_level(a["L"]), 1, "L")
         + bytes((LITERAL,))
         + _fits(time, 3, "T")
     )
