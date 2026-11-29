@@ -300,3 +300,11 @@ def test_render_proximity_timeout() -> None:
     body = bytes.fromhex("ff" * 13 + "01 fe 0e 80 0e f6 00 05")
     builder = panel().section(0x0E60, 0x01, body, slot=6, size=0xB4)
     assert "proximity timeout: 5 s" in render(decode(builder.image()))
+
+
+def test_render_lightwash() -> None:
+    body = bytes.fromhex("ff" * 13 + "01 ff ff 00 02 ff ff ff ff ff")
+    builder = panel().section(0x0FC0, 0x01, body, slot=5, size=0x22)
+    assert "lightwash: off" in render(decode(builder.image()))
+    builder.put(0x0FD9, b"\xfe")
+    assert "lightwash: on" in render(decode(builder.image()))

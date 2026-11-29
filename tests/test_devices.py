@@ -440,3 +440,17 @@ def test_panel_proximity_timeout() -> None:
     bare = decode(panel().image())
     assert isinstance(bare, Panel)
     assert bare.proximity_timeout_s is None
+
+
+def test_panel_lightwash() -> None:
+    body = bytes.fromhex("ff" * 13 + "01 ff ff 00 02 ff ff ff ff fe ff ff fe ff fe")
+    builder = panel().section(0x0FC0, 0x01, body, slot=5, size=0x22)
+    memory = decode(builder.image())
+    assert isinstance(memory, Panel)
+    assert memory.lightwash is True
+    off = decode(builder.put(0x0FD9, b"\xff").image())
+    assert isinstance(off, Panel)
+    assert off.lightwash is False
+    bare = decode(panel().image())
+    assert isinstance(bare, Panel)
+    assert bare.lightwash is None

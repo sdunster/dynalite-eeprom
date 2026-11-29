@@ -282,6 +282,7 @@ def _panel(memory: Panel, names: AreaNames | None) -> Data:
         "tasks": _tasks(memory.tasks, channels, names),
         "listeners": _listeners(memory.listeners),
         "proximity_timeout_s": memory.proximity_timeout_s,
+        "lightwash": memory.lightwash,
         "lightwash_area": memory.channels[LIGHTWASH_RECORD].area
         if len(memory.channels) > LIGHTWASH_RECORD
         else None,

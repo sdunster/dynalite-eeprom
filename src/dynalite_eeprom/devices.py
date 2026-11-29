@@ -42,6 +42,9 @@ PANEL_TASK_SLOT: Final = 11
 PANEL_CASCADING_SLOT: Final = 10
 PANEL_TEMPERATURE_SLOT: Final = 9
 PANEL_PROXIMITY_SLOT: Final = 6
+PANEL_LIGHTWASH_SLOT: Final = 5
+LIGHTWASH_DISABLED: Final = 0x01
+"""Slot 5 +0x19 bit 0: set when Lightwash is disabled."""
 LIGHTWASH_RECORD: Final = 2
 """The logical channel record holding a panel's Lightwash area."""
 TEMPERATURE_NO_BROADCAST: Final = 0x02
@@ -301,6 +304,9 @@ class Panel(DeviceMemory):
     tasks: list[Task] = field(default_factory=list)
     listeners: list[Listener] = field(default_factory=list)
     temperature: PanelTemperature | None = None
+    lightwash: bool | None = None
+    """Lightwash enabled: slot 5 +0x19 bit 0 clear. Confirmed by a System
+    Builder off/on toggle on one panel (0xFF then 0xFE)."""
     proximity_timeout_s: int | None = None
     """The proximity sensor's timeout (slot 6, +0x16). Confirmed by a System
     Builder change and its undo on one panel. The Lightwash area System
@@ -664,6 +670,13 @@ def _decode_panel(image: Image, memory: Panel) -> None:
             memory.proximity_timeout_s = image.u16(proximity.address + 0x16)
 
         _attempt(memory, "proximity", read_proximity)
+    if (lightwash := sections.get(PANEL_LIGHTWASH_SLOT)) is not None:
+
+        def read_lightwash() -> None:
+            flags = image.u8(lightwash.address + 0x19)
+            memory.lightwash = not flags & LIGHTWASH_DISABLED
+
+        _attempt(memory, "lightwash", read_lightwash)
     if (temperature := sections.get(PANEL_TEMPERATURE_SLOT)) is not None:
 
         def read_temperature() -> None:

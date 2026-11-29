@@ -256,6 +256,8 @@ def _panel(memory: Panel) -> list[str]:
         lines.append(
             f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}{flags}"
         )
+    if memory.lightwash is not None:
+        lines.append(f"lightwash: {'on' if memory.lightwash else 'off'}")
     if memory.proximity_timeout_s is not None:
         lines.append(f"proximity timeout: {memory.proximity_timeout_s} s")
     if (temperature := memory.temperature) is not None:

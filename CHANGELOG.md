@@ -45,6 +45,8 @@ keys, so export again from a dump before editing.
 - A panel's proximity sensor timeout (`panel.proximity_timeout_s`, slot 6
   +0x16) and Lightwash area (`panel.lightwash_area`, channel record 2) are
   shown, read-only; `Panel.proximity_timeout_s`, and a line in `show`.
+- A panel's Lightwash setting (`panel.lightwash`, slot 5 +0x19 bit 0
+  clear = enabled) is shown, read-only; `Panel.lightwash`.
 - A gateway's tasks compare as assembled programs, so comments in them no
   longer count as edits.
 
