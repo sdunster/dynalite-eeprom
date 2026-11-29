@@ -280,6 +280,15 @@ def _panel(memory: Panel, names: AreaNames | None) -> Data:
         "indicators": _indicators(memory.indicators),
         "tasks": _tasks(memory.tasks, channels, names),
         "listeners": _listeners(memory.listeners),
+        "temperature": None
+        if memory.temperature is None
+        else {
+            "broadcast": memory.temperature.broadcast,
+            "flags": Hex(memory.temperature.flags),
+            "min_trigger_s": memory.temperature.min_trigger_s,
+            "max_trigger_s": memory.temperature.max_trigger_s,
+            "delta_c": memory.temperature.delta_tenths / 10,
+        },
     }
 
 

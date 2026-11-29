@@ -256,6 +256,13 @@ def _panel(memory: Panel) -> list[str]:
         lines.append(
             f"indicator {indicator.number}: mode 0x{indicator.mode:02x}{preset}{flags}"
         )
+    if (temperature := memory.temperature) is not None:
+        state = "on" if temperature.broadcast else "off"
+        lines.append(
+            f"temperature: broadcast {state}, every {temperature.min_trigger_s}-"
+            f"{temperature.max_trigger_s} s on a change of "
+            f"{temperature.delta_tenths / 10:g} °C (flags 0x{temperature.flags:02x})"
+        )
     return lines + _tasks(memory.tasks, memory.channels) + _listeners(memory.listeners)
 
 

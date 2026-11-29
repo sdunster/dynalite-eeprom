@@ -405,3 +405,28 @@ def test_area_cascading_records_must_fit() -> None:
     memory = decode(builder.image())
     assert memory.cascading == []
     assert memory.notes == ["area cascading: 9 cascading records don't fit in 0x3650"]
+
+
+TEMPERATURE = bytes.fromhex("00" + "ff" * 12 + "01 fc 00 1e 03 84 02 ff")
+"""The plant room panel's temperature section (slot 9) after its header."""
+
+
+def temperature_panel() -> MemoryBuilder:
+    return panel().section(0x0E30, 0x02, TEMPERATURE, slot=9, size=0x20)
+
+
+def test_panel_temperature() -> None:
+    memory = decode(temperature_panel().image())
+    assert isinstance(memory, Panel)
+    temperature = memory.temperature
+    assert temperature is not None
+    assert (temperature.broadcast, temperature.flags) == (True, 0xFC)
+    assert (temperature.min_trigger_s, temperature.max_trigger_s) == (30, 900)
+    assert temperature.delta_tenths == 2
+    quiet = decode(temperature_panel().put(0x0E41, b"\xfe").image())
+    assert isinstance(quiet, Panel)
+    assert quiet.temperature is not None
+    assert quiet.temperature.broadcast is False
+    bare = decode(panel().image())
+    assert isinstance(bare, Panel)
+    assert bare.temperature is None

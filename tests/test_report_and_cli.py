@@ -26,7 +26,7 @@ from dynalite_eeprom.program import (
 )
 
 from .builder import END, MemoryBuilder
-from .test_devices import PACKET, cascading_panel, panel, sensor
+from .test_devices import PACKET, cascading_panel, panel, sensor, temperature_panel
 
 
 def test_describe_resolves_channels() -> None:
@@ -286,3 +286,11 @@ def test_render_area_cascading() -> None:
         "area cascading child: area 20 all channels, occupied at presets 1-3, 5-7, "
         "heartbeat every 30 s to parent area 19 all channels"
     ) in text
+
+
+def test_render_panel_temperature() -> None:
+    text = render(decode(temperature_panel().image()))
+    assert (
+        "temperature: broadcast on, every 30-900 s on a change of 0.2 °C (flags 0xfc)"
+        in text
+    )

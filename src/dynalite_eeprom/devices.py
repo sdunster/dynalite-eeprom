@@ -40,6 +40,9 @@ SENSOR_SETTINGS_SLOT: Final = 4
 LIGHT_DETECTOR_SLOT: Final = 5
 PANEL_TASK_SLOT: Final = 11
 PANEL_CASCADING_SLOT: Final = 10
+PANEL_TEMPERATURE_SLOT: Final = 9
+TEMPERATURE_NO_BROADCAST: Final = 0x02
+"""Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
 GATEWAY_TASK_SLOT: Final = 19
 
@@ -263,6 +266,29 @@ class DeviceMemory:
         return self.text.get("D") or None
 
 
+@dataclass(frozen=True, slots=True)
+class PanelTemperature:
+    """An Antumbra panel's temperature sensor settings (slot 9, at +0x11).
+
+    ``FLAGS MIN16 MAX16 DELTA``. Matched against System Builder's
+    Temperature Sensor properties for two panels, and the reports one of
+    them broadcasts (never more than 900 s apart, on changes of about
+    0.2 °C). The logical area it reports for isn't placed.
+    """
+
+    broadcast: bool
+    """"Broadcast temperature": flags bit 1 clear."""
+    flags: int
+    """0xFE (broadcast disabled) or 0xFC (enabled) at the test site. Control
+    and "Respond to temperature requests" were enabled on both panels
+    checked, so their bits aren't known."""
+    min_trigger_s: int
+    max_trigger_s: int
+    delta_tenths: int
+    """"Delta value" in tenths of a degree Celsius (2 = 0.2 °C)."""
+    raw: bytes
+
+
 @dataclass(slots=True, kw_only=True)
 class Panel(DeviceMemory):
     """An Antumbra panel."""
@@ -271,6 +297,7 @@ class Panel(DeviceMemory):
     indicators: list[Indicator] = field(default_factory=list)
     tasks: list[Task] = field(default_factory=list)
     listeners: list[Listener] = field(default_factory=list)
+    temperature: PanelTemperature | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,8 +637,26 @@ def button_records(memory: Panel) -> dict[int, tuple[int, int]] | None:
     return records
 
 
+def _read_panel_temperature(image: Image, section: Section) -> PanelTemperature:
+    raw = image.read(section.address + 0x11, 6)
+    return PanelTemperature(
+        broadcast=not raw[0] & TEMPERATURE_NO_BROADCAST,
+        flags=raw[0],
+        min_trigger_s=int.from_bytes(raw[1:3]),
+        max_trigger_s=int.from_bytes(raw[3:5]),
+        delta_tenths=raw[5],
+        raw=raw,
+    )
+
+
 def _decode_panel(image: Image, memory: Panel) -> None:
     sections = memory.sections
+    if (temperature := sections.get(PANEL_TEMPERATURE_SLOT)) is not None:
+
+        def read_temperature() -> None:
+            memory.temperature = _read_panel_temperature(image, temperature)
+
+        _attempt(memory, "temperature", read_temperature)
     if (section := sections.get(BUTTON_SLOT)) is not None:
         _attempt(
             memory,

@@ -21,7 +21,7 @@ from dynalite_eeprom.config import (
 )
 
 from .builder import DATA, END, MemoryBuilder, recall
-from .test_devices import PACKET, cascading_panel, panel, sensor
+from .test_devices import PACKET, cascading_panel, panel, sensor, temperature_panel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -68,6 +68,7 @@ def _bare_sensor() -> MemoryBuilder:
 BUILDERS: list[Callable[[], MemoryBuilder]] = [
     _panel_with_everything,
     cascading_panel,
+    temperature_panel,
     sensor,
     _bare_sensor,
     _relay_controller,
@@ -1088,4 +1089,21 @@ def test_area_cascading_is_read_only() -> None:
     data = _document(image)
     data["area_cascading"][2]["heartbeat_s"] = 60  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"area_cascading\[2\].heartbeat_s"):
+        compile_config(data, image)
+
+
+def test_export_panel_temperature() -> None:
+    panel_data = _document(temperature_panel().image())["panel"]
+    assert isinstance(panel_data, dict)
+    assert panel_data["temperature"] == {
+        "broadcast": True,
+        "flags": 0xFC,
+        "min_trigger_s": 30,
+        "max_trigger_s": 900,
+        "delta_c": 0.2,
+    }
+    image = temperature_panel().image()
+    data = _document(image)
+    data["panel"]["temperature"]["broadcast"] = False  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"panel.temperature.broadcast"):
         compile_config(data, image)

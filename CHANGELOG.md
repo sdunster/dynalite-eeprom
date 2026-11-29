@@ -38,6 +38,10 @@ keys, so export again from a dump before editing.
   the program that recalls the unoccupied preset) and an `occupied` one;
   each child's device holds a `child` record (heartbeat timer, its occupied
   presets, and the parent's logical channel).
+- A panel's temperature sensor settings are decoded: `panel.temperature`
+  in the YAML (read-only: `broadcast`, `flags`, `min_trigger_s`,
+  `max_trigger_s`, `delta_c`), `Panel.temperature` (new
+  `PanelTemperature`), and a line in `show`.
 - A gateway's tasks compare as assembled programs, so comments in them no
   longer count as edits.
 
