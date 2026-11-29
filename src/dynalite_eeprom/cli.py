@@ -1,8 +1,12 @@
 """``dynalite-eeprom``: describe dumps, export them as YAML, compile YAML back.
 
 - ``dynalite-eeprom [show] FILE… [--json]`` describes dumps.
-- ``dynalite-eeprom export FILE [-o OUT]`` writes a device's configuration
-  as YAML.
+- ``dynalite-eeprom export FILE [-o OUT] [--areas AREAS]`` writes a device's
+  configuration as YAML; with the site's area names, program comments name
+  the areas and presets they act on.
+- ``dynalite-eeprom areas FILE… [--logical XML] [-o OUT]`` gathers the site's
+  area names, from the dumps' ``A<area>`` text and System Builder's logical
+  export, into one file, and reports areas that are named differently.
 - ``dynalite-eeprom compile CONFIG --base FILE -o OUT`` applies an edited
   configuration to the dump it came from and writes the new image, listing
   the bytes that changed.
@@ -24,13 +28,15 @@ from .devices import decode
 from .encode import changes
 from .image import DecodeError, Image
 from .report import render, to_data
+from .site import SiteError, dump_areas, from_devices, from_logical_export, gather
+from .site import load_areas as load_area_names
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 EXIT_OK = 0
 EXIT_ERROR = 1
-COMMANDS = frozenset({"show", "export", "compile"})
+COMMANDS = frozenset({"show", "export", "compile", "areas"})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,6 +53,17 @@ def _parser() -> argparse.ArgumentParser:
     exporter = commands.add_parser("export", help="write a dump's config as YAML")
     exporter.add_argument("file", metavar="FILE")
     exporter.add_argument("-o", "--output", metavar="OUT", help="default: stdout")
+    exporter.add_argument(
+        "--areas", metavar="AREAS", help="the site's area names (from `areas`)"
+    )
+    areas = commands.add_parser(
+        "areas", help="gather the site's area names from dumps and System Builder"
+    )
+    areas.add_argument("files", nargs="*", metavar="FILE")
+    areas.add_argument(
+        "--logical", metavar="XML", help="System Builder's logical export"
+    )
+    areas.add_argument("-o", "--output", metavar="OUT", help="default: stdout")
     compiler = commands.add_parser(
         "compile", help="apply a YAML config to its dump, writing a new image"
     )
@@ -84,12 +101,31 @@ def _show(files: Sequence[str], *, as_json: bool, out: TextIO, err: TextIO) -> i
     return status
 
 
-def _export(path: str, output: str | None, out: TextIO) -> None:
-    text = export(decode(Image.from_file(path)))
+def _export(path: str, output: str | None, areas: str | None, out: TextIO) -> None:
+    names = None
+    if areas is not None:
+        names = load_area_names(Path(areas).read_text(encoding="utf-8"))
+    text = export(decode(Image.from_file(path)), names)
     if output is None:
         out.write(text)
     else:
         Path(output).write_text(text, encoding="utf-8")
+
+
+def _areas(args: argparse.Namespace, out: TextIO, err: TextIO) -> None:
+    logical = {} if args.logical is None else from_logical_export(Path(args.logical))
+    devices = from_devices(
+        (Path(path).stem, decode(Image.from_file(path))) for path in args.files
+    )
+    names, conflicts = gather(logical, devices)
+    for conflict in conflicts:
+        named = ", ".join(f"{k} {v!r}" for k, v in conflict.names.items())
+        print(f"dynalite-eeprom: area {conflict.area} is named {named}", file=err)
+    text = dump_areas(names)
+    if args.output is None:
+        out.write(text)
+    else:
+        Path(args.output).write_text(text, encoding="utf-8")
 
 
 def _compile(args: argparse.Namespace, out: TextIO) -> None:
@@ -115,10 +151,12 @@ def run(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
         return _show(args.files, as_json=args.json, out=out, err=err)
     try:
         if args.command == "export":
-            _export(args.file, args.output, out)
+            _export(args.file, args.output, args.areas, out)
+        elif args.command == "areas":
+            _areas(args, out, err)
         else:
             _compile(args, out)
-    except (OSError, DecodeError, ConfigError) as error:
+    except (OSError, DecodeError, ConfigError, SiteError) as error:
         print(f"dynalite-eeprom: {error}", file=err)
         return EXIT_ERROR
     return EXIT_OK

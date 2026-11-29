@@ -25,6 +25,13 @@ keys, so export again from a dump before editing.
   follow them as System Builder lays them out (`link_tasks` takes a new
   `listeners` argument). New module `listeners` (`format_listener`,
   `parse_listener`, `entry`).
+- Area names for a whole site: `dynalite-eeprom areas` gathers them from
+  dumps' `A<area>` text and System Builder's logical export into one YAML
+  file, reporting areas named differently, and `export --areas FILE` names
+  the areas and presets programs act on in their comments. New module
+  `site`; `format_program`, `to_config` and `export` take optional names.
+- A gateway's tasks compare as assembled programs, so comments in them no
+  longer count as edits.
 
 ## 0.3.0 (2026-11-29)
 

@@ -19,6 +19,7 @@ same on each write).
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final, override
 
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
     from .devices import Button, Channel
     from .image import Image
     from .program import Instruction
+    from .site import AreaNames
 
 type Data = dict[str, object]
 
@@ -158,12 +160,19 @@ _Dumper.add_representer(Inline, _represent_inline)
 
 
 def _program(
-    program: Sequence[Instruction] | None, channels: Sequence[Channel]
+    program: Sequence[Instruction] | None,
+    channels: Sequence[Channel],
+    names: AreaNames | None = None,
 ) -> list[str] | None:
-    return None if program is None else format_program(program, channels)
+    return None if program is None else format_program(program, channels, names)
 
 
-def _button(button: Button, channels: Sequence[Channel], record: int | None) -> Data:
+def _button(
+    button: Button,
+    channels: Sequence[Channel],
+    record: int | None,
+    names: AreaNames | None,
+) -> Data:
     data: Data = {"number": button.number, "label": button.label}
     data["flags"] = Hex(button.flags)
     settings = recognise(button, channels)
@@ -179,17 +188,19 @@ def _button(button: Button, channels: Sequence[Channel], record: int | None) -> 
         if channels[record].channel:
             data["channel"] = channels[record].channel
     data["events"] = {
-        event.name: _program(event.program, channels) for event in button.events
+        event.name: _program(event.program, channels, names) for event in button.events
     }
     return data
 
 
-def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[Data]:
+def _tasks(
+    tasks: Sequence[Task], channels: Sequence[Channel], names: AreaNames | None
+) -> list[Data]:
     return [
         {
             "number": task.number,
             "name": task.name,
-            "program": _program(task.program, channels),
+            "program": _program(task.program, channels, names),
         }
         for task in tasks
     ]
@@ -256,21 +267,23 @@ def _indicators(indicators: Sequence[Indicator]) -> list[Data]:
     ]
 
 
-def _panel(memory: Panel) -> Data:
+def _panel(memory: Panel, names: AreaNames | None) -> Data:
     channels = memory.channels
     records = button_records(memory) or {}
     return {
         "buttons": [
-            _button(button, channels, records.get(button.number, (None,))[0])
+            _button(button, channels, records.get(button.number, (None,))[0], names)
             for button in memory.buttons
         ],
         "indicators": _indicators(memory.indicators),
-        "tasks": _tasks(memory.tasks, channels),
+        "tasks": _tasks(memory.tasks, channels, names),
         "listeners": _listeners(memory.listeners),
     }
 
 
-def _sensor_preset(preset: SensorPreset, channels: Sequence[Channel]) -> Data:
+def _sensor_preset(
+    preset: SensorPreset, channels: Sequence[Channel], names: AreaNames | None
+) -> Data:
     if not preset.enabled:
         return {"preset": preset.preset, "enabled": False}
     return {
@@ -278,12 +291,14 @@ def _sensor_preset(preset: SensorPreset, channels: Sequence[Channel]) -> Data:
         "enabled": True,
         "flags": Hex(preset.flags),
         "timeout_s": GLOBAL if preset.timeout_s is None else preset.timeout_s,
-        "on_motion": _program(preset.on_motion, channels),
-        "on_no_motion": _program(preset.on_no_motion, channels),
+        "on_motion": _program(preset.on_motion, channels, names),
+        "on_no_motion": _program(preset.on_no_motion, channels, names),
     }
 
 
-def _light(light: LightDetector, channels: Sequence[Channel]) -> Data:
+def _light(
+    light: LightDetector, channels: Sequence[Channel], names: AreaNames | None
+) -> Data:
     return {
         "reporting_min_s": light.reporting_min_s,
         "reporting_max_s": light.reporting_max_s,
@@ -299,14 +314,14 @@ def _light(light: LightDetector, channels: Sequence[Channel]) -> Data:
                 "number": band.number,
                 "low_lux": band.low_lux,
                 "high_lux": band.high_lux,
-                "actions": _program(band.actions, channels),
+                "actions": _program(band.actions, channels, names),
             }
             for band in light.bands
         ],
     }
 
 
-def _sensor(memory: Sensor) -> Data:
+def _sensor(memory: Sensor, names: AreaNames | None) -> Data:
     channels = memory.channels
     return {
         "motion_area": memory.motion_area,
@@ -314,8 +329,10 @@ def _sensor(memory: Sensor) -> Data:
         "no_motion_timeout_s": memory.no_motion_timeout_s,
         "action_delay_s": memory.action_delay_s,
         "resend_inhibit_s": memory.resend_inhibit_s,
-        "presets": [_sensor_preset(p, channels) for p in memory.presets],
-        "light": None if memory.light is None else _light(memory.light, channels),
+        "presets": [_sensor_preset(p, channels, names) for p in memory.presets],
+        "light": None
+        if memory.light is None
+        else _light(memory.light, channels, names),
     }
 
 
@@ -342,8 +359,12 @@ def _shown_elsewhere(memory: DeviceMemory) -> set[int]:
     return set()
 
 
-def to_config(memory: DeviceMemory) -> Data:
-    """Return the configuration document for `memory`, as plain data."""
+def to_config(memory: DeviceMemory, names: AreaNames | None = None) -> Data:
+    """Return the configuration document for `memory`, as plain data.
+
+    With the site's area `names`, program comments name the areas and
+    presets they act on.
+    """
     header = memory.header
     shown = _shown_elsewhere(memory)
     data: Data = {
@@ -369,14 +390,14 @@ def to_config(memory: DeviceMemory) -> Data:
     }
     match memory:
         case Panel():
-            data["panel"] = _panel(memory)
+            data["panel"] = _panel(memory, names)
         case Sensor():
-            data["sensor"] = _sensor(memory)
+            data["sensor"] = _sensor(memory, names)
         case RelayController():
             data["relay_controller"] = _relay_controller(memory)
         case Gateway():
             data["gateway"] = {
-                "tasks": _tasks(memory.tasks, memory.channels),
+                "tasks": _tasks(memory.tasks, memory.channels, names),
                 "listeners": _listeners(memory.listeners),
             }
     if memory.persistent:
@@ -389,8 +410,8 @@ def to_config(memory: DeviceMemory) -> Data:
     return data
 
 
-def export(memory: DeviceMemory) -> str:
-    """Return `memory`'s configuration as a YAML document."""
+def export(memory: DeviceMemory, names: AreaNames | None = None) -> str:
+    """Return `memory`'s configuration as a YAML document (see `to_config`)."""
     header = memory.header
     name = f" ({memory.name})" if memory.name else ""
     title = f"Device 0x{header.device_code:02x} box {header.box}{name}"
@@ -399,7 +420,7 @@ def export(memory: DeviceMemory) -> str:
         *WRITABLE.splitlines(),
     ]
     body = yaml.dump(
-        to_config(memory),
+        to_config(memory, names),
         Dumper=_Dumper,
         sort_keys=False,
         allow_unicode=True,
@@ -1042,6 +1063,12 @@ def _comparable(data: Data) -> Data:
         if isinstance(part := result.get(key), dict):
             result[key] = part = dict(part)
             _canonical_listeners(part)
+    gateway = result.get("gateway")
+    if isinstance(gateway, dict) and isinstance(gateway.get("tasks"), list):
+        # Read-only, so not checked before: one that doesn't assemble is
+        # left as text, and reported as changed.
+        with suppress(ProgramSyntaxError, KeyError, TypeError):
+            gateway["tasks"] = _canonical_tasks(gateway["tasks"])
     if isinstance(sensor := result.get("sensor"), dict):
         result["sensor"] = _canonical_sensor(sensor)
     panel = result.get("panel")

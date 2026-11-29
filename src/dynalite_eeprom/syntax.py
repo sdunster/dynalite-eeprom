@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from .devices import Channel
+    from .site import AreaNames
 
 FULL_LEVEL: Final = 0xFE
 JOIN_ALL: Final = 0xFF
@@ -123,12 +124,26 @@ def format_level(level: int) -> str:
     return f"0x{level:02x}"
 
 
-def _area_comment(channels: Sequence[Channel], index: int) -> str:
+def _named(names: AreaNames | None, area: int, preset: int | None = None) -> str:
+    """Return the area's name (and the preset's) from the site's names, if known."""
+    found = None if names is None else names.get(area)
+    if found is None:
+        return ""
+    preset_name = None if preset is None else found.presets.get(preset)
+    return f" {found.name}" + (f": {preset_name}" if preset_name else "")
+
+
+def _area_comment(
+    channels: Sequence[Channel],
+    index: int,
+    names: AreaNames | None = None,
+    preset: int | None = None,
+) -> str:
     if not 0 <= index < len(channels):
         return ""
     channel = channels[index]
     what = "" if channel.channel == 0 else f" channel {channel.channel}"
-    return f"  // area {channel.area}{what}"
+    return f"  // area {channel.area}{what}{_named(names, channel.area, preset)}"
 
 
 def _format_operand(operand: Operand) -> str:
@@ -144,22 +159,27 @@ def _format_operand(operand: Operand) -> str:
     return f"^{operand.value}[LC{operand.channel}]"
 
 
-def _preset_packet(packet: bytes) -> str | None:
-    """Format a preset packet as ``Preset()``, or None if it isn't one."""
+def _preset_packet(packet: bytes) -> tuple[str, int, int] | None:
+    """Format a preset packet as ``Preset()`` (with its area and preset).
+
+    None if it isn't one.
+    """
     sync, area, fade_low, opcode, fade_high, bank, join = packet
     if sync != LOGICAL_PACKET or opcode not in PRESET_OPCODES:
         return None
     preset = bank * PRESETS_PER_BANK + PRESET_OPCODES.index(opcode) + 1
     fade = (fade_low | fade_high << 8) * PRESET_FADE_UNIT_MS
-    return f"Preset(A={area}, P={preset}, F={_seconds(fade)}{_join(join)})"
+    text = f"Preset(A={area}, P={preset}, F={_seconds(fade)}{_join(join)})"
+    return text, area, preset
 
 
 def _format_channel_op(
-    instruction: Instruction, channels: Sequence[Channel]
+    instruction: Instruction, channels: Sequence[Channel], names: AreaNames | None
 ) -> str | None:
     match instruction:
         case RecallPreset(join=join, channel=lc, preset=preset, fade_ms=fade):
             text = f"RecallPreset(LC={lc}, P={preset}, F={_seconds(fade)}{_join(join)})"
+            return text + _area_comment(channels, lc, names, preset)
         case RampToLevel(join=join, channel=lc, level=level, time_ms=time):
             text = (
                 f"RampToLevel(LC={lc}, L={format_level(level)}, T={_seconds(time)}"
@@ -168,12 +188,13 @@ def _format_channel_op(
         case StopFade(join=join, channel=lc):
             text = f"StopFade(LC={lc}{_join(join)})"
         case PresetToArea(join=join, area=area, preset=preset, fade_ms=fade):
-            return (
+            text = (
                 f"PresetToArea(A={area}, P={preset}, F={_seconds(fade)}{_join(join)})"
             )
+            return text + _packet_comment(names, area, preset)
         case _:
             return None
-    return text + _area_comment(channels, lc)
+    return text + _area_comment(channels, lc, names)
 
 
 def _format_control(  # noqa: PLR0911 - one return per kind of instruction
@@ -196,18 +217,28 @@ def _format_control(  # noqa: PLR0911 - one return per kind of instruction
     return None
 
 
-def _format_data(instruction: Instruction, channels: Sequence[Channel]) -> str:
+def _packet_comment(names: AreaNames | None, area: int, preset: int) -> str:
+    """Name a preset sent to an area, when the site's names know it."""
+    named = _named(names, area, preset)
+    return f"  // area {area}{named}" if named else ""
+
+
+def _format_data(
+    instruction: Instruction, channels: Sequence[Channel], names: AreaNames | None
+) -> str:
     """Format packets, accumulator instructions, copies and unknown bytes."""
     match instruction:
         case SendPacket(packet=packet):
-            preset = _preset_packet(packet)
-            return preset or f"DyNet({', '.join(f'0x{b:02x}' for b in packet)})"
+            if (preset := _preset_packet(packet)) is not None:
+                text, area, number = preset
+                return text + _packet_comment(names, area, number)
+            return f"DyNet({', '.join(f'0x{b:02x}' for b in packet)})"
         case Op(mnemonic=mnemonic, operand=None):
             return f"{mnemonic}()" if mnemonic in _PLAIN_WITH_PARENS else mnemonic
         case Op(mnemonic=mnemonic, operand=Operand() as operand):
             comment = ""
             if operand.mode == "port" and operand.channel is not None:
-                comment = _area_comment(channels, operand.channel)
+                comment = _area_comment(channels, operand.channel, names)
             return f"{mnemonic} {_format_operand(operand)}{comment}"
         case Copy(source=source, destination=destination, count=count):
             return (
@@ -222,22 +253,27 @@ def _format_one(
     instruction: Instruction,
     channels: Sequence[Channel],
     label: Callable[[int], str],
+    names: AreaNames | None,
 ) -> str:
     return (
-        _format_channel_op(instruction, channels)
+        _format_channel_op(instruction, channels, names)
         or _format_control(instruction, label)
-        or _format_data(instruction, channels)
+        or _format_data(instruction, channels, names)
     )
 
 
 def format_program(
-    program: Sequence[Instruction], channels: Sequence[Channel] = ()
+    program: Sequence[Instruction],
+    channels: Sequence[Channel] = (),
+    names: AreaNames | None = None,
 ) -> list[str]:
     """Format a disassembled program as text, one line per instruction.
 
     Branch targets inside the program get labels (``L1``, ``L2``, … in
     address order); others are written as addresses. A comment after a
-    channel instruction names the area its logical channel acts on.
+    channel instruction names the area its logical channel acts on. With
+    the site's area `names`, comments also give the area's name (and the
+    preset's), and presets sent to an area get one too.
     """
     starts = {instruction.address for instruction in program}
     targets = sorted(
@@ -254,7 +290,7 @@ def format_program(
 
     lines = []
     for instruction in program:
-        text = _format_one(instruction, channels, label)
+        text = _format_one(instruction, channels, label, names)
         prefix = (
             f"{labels[instruction.address]}: " if instruction.address in labels else ""
         )

@@ -90,6 +90,28 @@ dynalite-eeprom: can't write these (yet): sensor.motion_area
 When anything changes, compiling sets the programming stamp to now, as System
 Builder does on each write (`--keep-stamp` leaves it).
 
+### Area names
+
+Devices keep few names, so a site can keep one file of them for every
+export. `areas` gathers them from the dumps' `A<area>` text (relay
+controllers hold names for their areas) and, best of all, from System
+Builder's logical export (File > Export > Logical), which has every area
+and preset name. It reports any area two sources name differently:
+
+```console
+$ dynalite-eeprom areas dumps/*.bin --logical site_Logical.xml -o areas.yaml
+dynalite-eeprom: area 28 is named logical export 'Entry/carport', 4c-015-relays-3 'Entry'
+$ dynalite-eeprom export hall.bin --areas areas.yaml
+...
+    on_motion:
+    - RecallPreset(LC=0, P=3, F=2)  // area 7 Hall: Low
+```
+
+The names only go in comments, which compiling ignores, so a named export
+compiles exactly like a plain one. The file maps area numbers to a name, or
+to a name and preset names: `19: {name: Office, presets: {1: High, 4:
+Off}}`.
+
 ### Programs and button functions
 
 Programs (button events, tasks, sensor actions) are written in System
