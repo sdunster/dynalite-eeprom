@@ -1,21 +1,31 @@
-"""Lay out panel button programs."""
+"""Lay out panel and sensor programs."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
-from dynalite_eeprom import Image, Panel, changes, decode
+from dynalite_eeprom import Image, Panel, Sensor, changes, decode
 from dynalite_eeprom.link import (
     ButtonPrograms,
     LinkError,
+    Programs,
     link_buttons,
+    link_light_bands,
+    link_sensor_presets,
     link_tasks,
     link_text,
 )
 from dynalite_eeprom.syntax import format_program
 
 from .builder import CONTAINER, DATA, END, MemoryBuilder, recall
-from .test_devices import PACKET, panel
+from .test_devices import PACKET, panel, sensor
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from dynalite_eeprom.program import Instruction
 
 PANEL_SECTION = 0x2150
 NEXT_SECTION = 0x3200
@@ -327,3 +337,133 @@ def test_odd_text_sections_are_refused() -> None:
     moved.container(0, 0x3A00, [0x3A30], size=0x37)
     with pytest.raises(LinkError, match="isn't laid out as expected"):
         link_text(moved.image(), {})
+
+
+# Sensor programs.
+
+SETTINGS = 0x0220
+LIGHT = 0x0600
+
+
+def _sensor_image(builder: MemoryBuilder | None = None) -> Image:
+    return (builder or sensor()).image()
+
+
+def _sensor_programs(image: Image) -> tuple[list[Programs], list[list[str] | None]]:
+    memory = decode(image)
+    assert isinstance(memory, Sensor)
+    assert memory.light is not None
+
+    def text(program: list[Instruction] | None) -> list[str] | None:
+        return None if program is None else format_program(program, memory.channels)
+
+    presets: list[Programs] = [
+        (text(p.on_motion), text(p.on_no_motion)) for p in memory.presets
+    ]
+    return presets, [text(b.actions) for b in memory.light.bands]
+
+
+def test_sensor_programs_relink_to_the_same_bytes() -> None:
+    image = _sensor_image()
+    presets, bands = _sensor_programs(image)
+    assert link_sensor_presets(image, presets).data == image.data
+    assert link_light_bands(image, bands).data == image.data
+
+
+def test_a_new_preset_program_is_packed_in_order() -> None:
+    image = _sensor_image()
+    presets, _ = _sensor_programs(image)
+    presets[1] = (["RecallPreset(LC=0, P=2, F=1)", "Null"], presets[1][1])
+    result = link_sensor_presets(image, presets)
+    memory = decode(result)
+    assert isinstance(memory, Sensor)
+    assert [p.raw[3:].hex() for p in memory.presets[1:]] == [
+        "025c0269",  # P2: on motion first, then on no motion
+        "ffff0276",
+        "0283ffff",
+    ]
+    end = 0x283 + 13
+    assert result.u16(SETTINGS + 1) == end - SETTINGS
+    assert _sensor_programs(result)[0][1][0] == [
+        "RecallPreset(LC=0, P=2, F=1)  // area 26",
+        "Null",
+    ]
+
+
+def test_shorter_preset_programs_leave_the_old_bytes_past_the_end() -> None:
+    image = _sensor_image()
+    presets, _ = _sensor_programs(image)
+    presets[3] = (None, None)
+    result = link_sensor_presets(image, presets)
+    assert result.u16(SETTINGS + 1) == 0x276 - SETTINGS
+    assert result.data[0x276:0x283] == image.data[0x276:0x283]
+
+
+def test_band_actions_relink() -> None:
+    image = _sensor_image()
+    _, bands = _sensor_programs(image)
+    result = link_light_bands(image, [None, ["RecallPreset(LC=0, P=4, F=1)", "Null"]])
+    memory = decode(result)
+    assert isinstance(memory, Sensor)
+    assert memory.light is not None
+    dark, bright = memory.light.bands
+    assert dark.actions is None
+    assert bright.actions is not None
+    assert result.u16(LIGHT + 1) == 0x64C + 13 - LIGHT
+    assert link_light_bands(result, [bands[0], None]).u16(LIGHT + 1) == 0x654 - LIGHT
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda p: p.pop(), "expected programs for 4 presets, not 3"),
+        (lambda p: p.__setitem__(1, (None,)), "preset 2: expected 2 programs"),
+        (
+            lambda p: p.__setitem__(0, (["Null"], None)),
+            "preset 1 is disabled, so it can't have programs",
+        ),
+        (lambda p: p.__setitem__(1, (["Bogus"], None)), "preset 2: instruction 1"),
+        (
+            lambda p: p.__setitem__(1, (["Null"] * 0x400, None)),
+            "the preset programs need 1050 bytes, but only 932 fit",
+        ),
+    ],
+)
+def test_bad_preset_programs(
+    change: Callable[[list[Programs]], object], message: str
+) -> None:
+    image = _sensor_image()
+    presets, _ = _sensor_programs(_sensor_image())
+    change(presets)
+    with pytest.raises(LinkError, match=message):
+        link_sensor_presets(image, presets)
+
+
+def test_a_fixed_address_program_cant_move() -> None:
+    builder = sensor()
+    jump = bytes.fromhex("30 40 1a 00 55 60 02 60") + END  # branches to 0x0260
+    builder.sensor_settings(
+        [(0xFE, 0xFFFF, None, None), (0xFE, 0xFFFF, jump, None)], timeout=300
+    )
+    image = builder.image()
+    presets, _ = _sensor_programs(image)
+    presets[0] = (["Null"], None)
+    with pytest.raises(LinkError, match="preset 2: a program branches to a fixed"):
+        link_sensor_presets(image, presets)
+
+
+def test_sensor_linkers_need_a_sensor() -> None:
+    with pytest.raises(LinkError, match="only sensors"):
+        link_sensor_presets(_image(), [])
+    bare = MemoryBuilder(device_code=0xB3, size=0x8000).image()
+    with pytest.raises(LinkError, match="no settings section"):
+        link_sensor_presets(bare, [])
+    with pytest.raises(LinkError, match="no light detector section"):
+        link_light_bands(bare, [])
+
+
+def test_bands_must_end_the_light_section() -> None:
+    builder = sensor()
+    builder.put(LIGHT + 0x12, (0x0640).to_bytes(2))  # closed loop after open loop
+    with pytest.raises(LinkError, match="open-loop settings aren't the last part"):
+        link_light_bands(builder.image(), [None, None])

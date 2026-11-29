@@ -206,16 +206,15 @@ def test_edits_that_cant_be_written_are_listed() -> None:
     settings = data["sensor"]
     assert isinstance(settings, dict)
     settings["presets"][1]["flags"] = 0xEE
-    settings["presets"][1]["on_no_motion"][0] = "something else"
-    settings["light"]["bands"].pop()
+    settings["motion_area"] = 99
+    settings["light"]["bands"][0]["number"] = 5
     del data["channels"]
     data["extra"] = 1
     with pytest.raises(ConfigError) as error:
         compile_config(data, image)
     assert str(error.value) == (
-        "can't write these (yet): channels (missing), "
-        "sensor.presets[1].flags, sensor.presets[1].on_no_motion[0], "
-        "sensor.light.bands, extra (unknown)"
+        "can't write these (yet): channels (missing), sensor.motion_area, "
+        "sensor.presets[1].flags, sensor.light.bands[0].number, extra (unknown)"
     )
 
 
@@ -252,12 +251,12 @@ def test_bool_and_int_are_told_apart() -> None:
         ),
         (
             lambda d: d["sensor"]["presets"].pop(),
-            r"can't write these \(yet\): sensor.presets$",
+            r"sensor.presets: expected a list of 4 presets",
         ),
         (lambda d: d["sensor"].pop("light"), "sensor.light: missing"),
         (
             lambda d: d["sensor"]["light"]["bands"].pop(),
-            r"can't write these \(yet\): sensor.light.bands$",
+            r"sensor.light.bands: expected a list of 2 bands",
         ),
         (lambda d: d.pop("sensor"), "^sensor: missing"),
         (
@@ -900,3 +899,76 @@ def test_a_button_without_an_indicator_can_change_function() -> None:
     exported = to_config(decode(compile_config(data, image)))["panel"]
     assert exported["buttons"][2]["function"] == {"name": "LocalTaskControl", "task": 1}  # type: ignore[index]
     assert exported["indicators"] == data["panel"]["indicators"]  # type: ignore[index]
+
+
+def _sensor_presets(data: Data) -> list[Data]:
+    presets = data["sensor"]["presets"]  # type: ignore[index]
+    assert isinstance(presets, list)
+    return presets
+
+
+def test_sensor_program_edit() -> None:
+    image = sensor().image()
+    data = _document(image)
+    presets = _sensor_presets(data)
+    presets[1]["on_motion"] = ["RecallPreset(LC=0, P=2, F=1)", "Null"]
+    presets[2]["on_no_motion"] = None
+    result = compile_config(data, image)
+    exported = _sensor_presets(to_config(decode(result)))
+    assert exported[1]["on_motion"] == [
+        "RecallPreset(LC=0, P=2, F=1)  // area 26",
+        "Null",
+    ]
+    assert exported[2]["on_no_motion"] is None
+    assert exported[3] == _sensor_presets(_document(image))[3]
+
+
+def test_band_actions_edit() -> None:
+    image = sensor().image()
+    data = _document(image)
+    bands = data["sensor"]["light"]["bands"]  # type: ignore[index]
+    bands[1]["actions"] = ["RecallPreset(LC=0, P=4, F=1)", "Null"]
+    exported = to_config(decode(compile_config(data, image)))
+    assert exported["sensor"]["light"]["bands"][1]["actions"] == [  # type: ignore[index]
+        "RecallPreset(LC=0, P=4, F=1)  // area 26",
+        "Null",
+    ]
+
+
+def test_a_sensor_without_a_light_section_gets_new_programs() -> None:
+    builder = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000)
+    builder.channels([(26, 0)])
+    builder.sensor_settings([(0xFE, 0xFFFF, None, None)])
+    image = builder.image()
+    data = _document(image)
+    _sensor_presets(data)[0]["on_motion"] = ["RecallPreset(LC=0, P=3, F=2)", "Null"]
+    exported = _sensor_presets(to_config(decode(compile_config(data, image))))
+    assert exported[0]["on_motion"] == [
+        "RecallPreset(LC=0, P=3, F=2)  // area 26",
+        "Null",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda d: d["sensor"]["presets"][1].update(on_motion="Null"),
+            r"presets\[1\].on_motion: expected a list of program lines, or null",
+        ),
+        (
+            lambda d: d["sensor"]["presets"][1].update(on_motion=["Bogus"]),
+            r"presets\[1\].on_motion: instruction 1",
+        ),
+        (
+            lambda d: d["sensor"]["light"]["bands"][0].update(actions=["Bogus"]),
+            r"bands\[0\].actions: instruction 1",
+        ),
+    ],
+)
+def test_bad_sensor_programs(edit: Callable[[Data], object], message: str) -> None:
+    image = sensor().image()
+    data = _document(image)
+    edit(data)
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)

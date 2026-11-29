@@ -46,6 +46,8 @@ from .link import (
     ButtonPrograms,
     LinkError,
     link_buttons,
+    link_light_bands,
+    link_sensor_presets,
     link_tasks,
     link_text,
 )
@@ -82,7 +84,9 @@ function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and program;
 listeners stay as they are),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
-each preset's timeout_s, and the light settings and band limits. Everything
+each enabled preset's timeout_s, on_motion and on_no_motion programs, and
+the light settings and each band's limits and actions (not the number of
+presets or bands, or whether a preset is enabled). Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
 bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
@@ -769,6 +773,95 @@ def _task_programs(data: Data) -> dict[int, list[str]]:
     return result
 
 
+def _lines(value: object, where: str) -> list[str] | None:
+    """Read a program as a list of lines, or None for no program."""
+    if value is None:
+        return None
+    if not (isinstance(value, list) and all(isinstance(line, str) for line in value)):
+        msg = f"{where}: expected a list of program lines, or null"
+        raise ConfigError(msg)
+    return value
+
+
+def _preset_programs(
+    memory: Sensor, data: Data
+) -> list[tuple[list[str] | None, list[str] | None]]:
+    presets = _get(_get(data, "sensor", ""), "presets", "sensor")
+    if not isinstance(presets, list) or len(presets) != len(memory.presets):
+        msg = f"sensor.presets: expected a list of {len(memory.presets)} presets"
+        raise ConfigError(msg)
+    result: list[tuple[list[str] | None, list[str] | None]] = []
+    for index, (preset, item) in enumerate(zip(memory.presets, presets, strict=True)):
+        where = f"sensor.presets[{index}]"
+        if not preset.enabled:
+            result.append((None, None))  # a disabled preset shows no programs
+            continue
+        result.append(
+            (
+                _lines(_get(item, "on_motion", where), f"{where}.on_motion"),
+                _lines(_get(item, "on_no_motion", where), f"{where}.on_no_motion"),
+            )
+        )
+    return result
+
+
+def _band_programs(light: LightDetector, data: Data) -> list[list[str] | None]:
+    path = "sensor.light"
+    bands = _get(_get(_get(data, "sensor", ""), "light", "sensor"), "bands", path)
+    if not isinstance(bands, list) or len(bands) != len(light.bands):
+        msg = f"{path}.bands: expected a list of {len(light.bands)} bands"
+        raise ConfigError(msg)
+    return [
+        _lines(
+            _get(item, "actions", f"{path}.bands[{i}]"), f"{path}.bands[{i}].actions"
+        )
+        for i, item in enumerate(bands)
+    ]
+
+
+def _assembled(program: Sequence[str] | None, where: str = "") -> str | None:
+    """Return a program's bytes (assembled at 0) as hex, for comparing."""
+    if program is None:
+        return None
+    try:
+        return assemble(program, 0).hex(" ")
+    except ProgramSyntaxError as error:
+        msg = f"{where}: {error}" if where else str(error)
+        raise ConfigError(msg) from error
+
+
+def _link_sensor(result: Image, memory: Sensor, data: Data) -> Image:
+    """Lay out the sensor's programs, if the document changes any.
+
+    Unchanged programs are left exactly where they are, so a sensor whose
+    layout the linker doesn't know can still have its settings edited.
+    """
+    channels = memory.channels
+    if memory.motion_led is not None:
+        wanted = _preset_programs(memory, data)
+        changed = False
+        for index, (pair, preset) in enumerate(
+            zip(wanted, memory.presets, strict=True)
+        ):
+            where = f"sensor.presets[{index}]"
+            for name, lines, found in (
+                ("on_motion", pair[0], preset.on_motion),
+                ("on_no_motion", pair[1], preset.on_no_motion),
+            ):
+                mine = _assembled(lines, f"{where}.{name}")
+                changed |= mine != _assembled(_program(found, channels))
+        if changed:
+            result = link_sensor_presets(result, wanted)
+    if memory.light is not None:
+        bands = _band_programs(memory.light, data)
+        if [
+            _assembled(lines, f"sensor.light.bands[{index}].actions")
+            for index, lines in enumerate(bands)
+        ] != [_assembled(_program(b.actions, channels)) for b in memory.light.bands]:
+            result = link_light_bands(result, bands)
+    return result
+
+
 def _string_or_none(data: object, key: str, where: str) -> str | None:
     value = data.get(key) if isinstance(data, dict) else None
     if value is not None and not isinstance(value, str):
@@ -869,8 +962,32 @@ def _canonical_tasks(tasks: list[Data]) -> list[Data]:
     ]
 
 
+def _canonical_sensor(sensor: Data) -> Data:
+    """Return the sensor with its programs as assembled bytes, for comparing."""
+    # Only called on documents that have compiled, so they're well formed.
+    sensor = dict(sensor)
+    sensor["presets"] = [
+        {
+            k: (_assembled(v) if k in {"on_motion", "on_no_motion"} else v)
+            for k, v in preset.items()
+        }
+        for preset in sensor["presets"]  # type: ignore[attr-defined]
+    ]
+    light = sensor.get("light")
+    if isinstance(light, dict) and isinstance(bands := light.get("bands"), list):
+        sensor["light"] = {
+            **light,
+            "bands": [
+                {**band, "actions": _assembled(band["actions"])} for band in bands
+            ],
+        }
+    return sensor
+
+
 def _comparable(data: Data) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
+    if isinstance(sensor := result.get("sensor"), dict):
+        result["sensor"] = _canonical_sensor(sensor)
     panel = result.get("panel")
     if isinstance(panel, dict):
         panel = dict(panel)
@@ -908,6 +1025,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             result = link_buttons(result, _button_programs(memory, data))
         if isinstance(memory, Panel) and TASK_SLOT in memory.sections:
             result = link_tasks(result, _task_programs(data))
+        if isinstance(memory, Sensor):
+            result = _link_sensor(result, memory, data)
         if (text := _wanted_text(memory, data)) != memory.text:
             result = link_text(result, text)
         if stamp is not None and result.data != image.data:

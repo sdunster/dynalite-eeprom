@@ -11,6 +11,12 @@ keys, so export again from a dump before editing.
   and `inactive_level` (bytes 4 and 2). `Indicator` has the same four new
   fields, `show` notes an indicator whose LED is disabled or never lights,
   and `syntax.parse_level` is public.
+- Sensor programs are writable: each enabled preset's `on_motion` and
+  `on_no_motion`, and each light band's `actions`, laid out as System
+  Builder does (new `link.link_sensor_presets` and
+  `link.link_light_bands`). A sensor is only relinked when one of its
+  programs changes. A document with the wrong number of presets or bands is
+  now refused with that message rather than listed as unwritable.
 
 ## 0.3.0 (2026-11-29)
 

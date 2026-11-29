@@ -84,7 +84,7 @@ back your document, naming each setting it can't write yet:
 
 ```console
 $ dynalite-eeprom compile hall.yaml --base hall.bin -o hall-new.bin
-dynalite-eeprom: can't write these (yet): name, sensor.presets[2].on_motion[0]
+dynalite-eeprom: can't write these (yet): sensor.motion_area
 ```
 
 When anything changes, compiling sets the programming stamp to now, as System
@@ -186,9 +186,18 @@ holds more than names.
 Relay controllers' outputs are writable: each output's `area` and logical
 `channel`, written in place in its channel record (the record's other
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
-names are the `A<area>` keys in `text`. Listeners and sensor programs are
-still read-only. Like the
-dumps, the documents describe a real site: keep them out of public places.
+names are the `A<area>` keys in `text`.
+
+Sensor programs are writable: each enabled preset's `on_motion` and
+`on_no_motion`, and each light band's `actions` (`null` for no action).
+System Builder packs them straight after the preset (or band) records, in
+order, and the section ends at the last program byte; every sensor at the
+test site relinks to the same bytes. A sensor is only relinked when a
+program changes. The number of presets and bands, and whether a preset is
+enabled, can't be changed yet. Listeners are still read-only.
+
+Like the dumps, the documents describe a real site: keep them out of public
+places.
 
 ## Editing
 
@@ -216,7 +225,8 @@ buttons (through the YAML configuration); panel indicators' mode, option
 byte, preset, LED flags and brightness levels; and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
 delay, the resend inhibit period, and the light detector's settings and band
-limits. Unchanged memory encodes to the
+limits (sensor programs are laid out by `link_sensor_presets` and
+`link_light_bands`, through the YAML configuration). Unchanged memory encodes to the
 identical bytes for every device at the test site.
 
 This package doesn't write to devices. Check the result before sending it,
@@ -229,7 +239,7 @@ and keep the dump it came from so the device can be restored.
 | All but the DALI controller | Header (device code, box, firmware, model ID, PCB version), the time System Builder last wrote it, the section directory, name and other `key=value` text |
 | Antumbra panels (0xfd) | Each button's programs per event, with logical channels resolved to areas; button labels; indicator mode, preset, LED flags and brightness; local tasks |
 | Relay controllers (0x4c) | Each output's area and logical channel, with area names |
-| Sensors (0xb3) | Motion area, no-motion timeout, motion LED, light detector band count |
+| Sensors (0xb3) | Motion area, timeouts, motion LED, each preset's on motion / no motion programs, light detector settings and bands with their actions |
 | PDEG gateways (0xdc) | Tasks, with their names |
 | DALI controllers (0x64), others | Header only: their layout is different |
 

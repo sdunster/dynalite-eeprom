@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from dynalite_eeprom import (
+    Channel,
     DeviceMemory,
     Gateway,
     Image,
@@ -36,7 +37,14 @@ from dynalite_eeprom.config import (
 )
 from dynalite_eeprom.devices import button_records
 from dynalite_eeprom.functions import expand, recognise
-from dynalite_eeprom.link import ButtonPrograms, LinkError, link_buttons, link_text
+from dynalite_eeprom.link import (
+    ButtonPrograms,
+    LinkError,
+    link_buttons,
+    link_light_bands,
+    link_sensor_presets,
+    link_text,
+)
 from dynalite_eeprom.syntax import assemble, format_program
 
 SITE = os.environ.get("DYNALITE_EEPROM_SITE")
@@ -374,3 +382,29 @@ def test_indicator_leds_and_levels() -> None:
     assert seen > 100
     # The ensuite fan's LED, fixed on the panel since this snapshot.
     assert unlit == [("fd-021", 6)]
+
+
+def _text(
+    program: list[Instruction] | None, channels: list[Channel]
+) -> list[str] | None:
+    return None if program is None else format_program(program, channels)
+
+
+def test_every_sensor_relinks_to_the_same_bytes() -> None:
+    dumps, _ = _site()
+    checked = 0
+    for path in sorted(dumps.values()):
+        image = Image.from_file(path)
+        memory = decode(image)
+        if not isinstance(memory, Sensor) or memory.light is None:
+            continue
+        channels = memory.channels
+        presets = [
+            (_text(p.on_motion, channels), _text(p.on_no_motion, channels))
+            for p in memory.presets
+        ]
+        assert link_sensor_presets(image, presets).data == image.data, path
+        bands = [_text(band.actions, channels) for band in memory.light.bands]
+        assert link_light_bands(image, bands).data == image.data, path
+        checked += 1
+    assert checked == 12

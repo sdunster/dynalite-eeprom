@@ -1,4 +1,4 @@
-"""Lay out panel button programs: assemble, pack, and rewrite pointers and sizes.
+"""Lay out programs: assemble, pack, and rewrite pointers and sizes.
 
 The button section (directory slot 3) is a container with one sub-section:
 
@@ -14,6 +14,14 @@ sub-section ends at the last program byte, and the container at the next
 multiple of 16 bytes after its start, padded with 0xFF. At the test site
 every panel's button section follows this exactly, so relinking unchanged
 programs gives back the same bytes.
+
+Sensors keep their programs the same way, without a container: the
+settings section (slot 4) has one 7-byte record per preset from +0x20
+(``FLAGS TIMEOUT16 ON_MOTION16 ON_NO_MOTION16``), and the light section
+(slot 5) one 6-byte record per band (``LOW16 ACTIONS16 HIGH16``) 0x10 into
+its open-loop part. The programs follow the records in record order, and
+the section ends at the last program byte. All 12 sensors at the test site
+follow this.
 
 Past the container's end, up to the next section in the directory, is
 space System Builder leaves alone: when programs shrink it doesn't clear
@@ -31,9 +39,12 @@ from .devices import (
     BUTTON_RECORD,
     BUTTON_SLOT,
     EVENT_NAMES,
+    LIGHT_DETECTOR_SLOT,
+    SENSOR_SETTINGS_SLOT,
     DeviceMemory,
     Gateway,
     Panel,
+    Sensor,
     decode,
 )
 from .image import BLANK, NO_POINTER, DecodeError, Image
@@ -41,6 +52,8 @@ from .syntax import ProgramSyntaxError, assemble, position_dependent
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from .program import Instruction
 
 SECTION_ALIGNMENT: Final = 16
 RECORDS_OFFSET: Final = 0x20
@@ -432,3 +445,191 @@ def link_text(image: Image, text: Mapping[str, str]) -> Image:
     for index, pointer in enumerate(new_pointers):
         data[base + 5 + 2 * index : base + 7 + 2 * index] = pointer.to_bytes(2)
     return Image(bytes(data))
+
+
+# Sensor programs.
+
+PRESET_RECORD: Final = 7
+"""A sensor preset record: ``FLAGS TIMEOUT16 ON_MOTION16 ON_NO_MOTION16``."""
+PRESET_POINTERS: Final = (3, 5)
+BAND_RECORD: Final = 6
+"""A light band record: ``LOW16 ACTIONS16 HIGH16``."""
+BAND_POINTERS: Final = (2,)
+
+type Programs = Sequence[Sequence[str] | None]
+"""One program (or None for no program) per pointer in a record."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Records:
+    """A table of records whose programs follow it, ending its section."""
+
+    section: Section
+    records: int
+    size: int
+    pointers: tuple[int, ...]
+    count: int
+    limit: int
+    name: str
+    """What a record is called in errors: ``preset`` or ``band``."""
+    first: int
+    """The number of the first record (presets count from 1, bands from 0)."""
+
+    @property
+    def code(self) -> int:
+        return self.records + self.size * self.count
+
+
+def _old_sensor_programs(
+    image: Image, table: _Records, programs: Sequence[Sequence[Instruction] | None]
+) -> list[tuple[int, bytes] | None]:
+    """Each pointer's old address and program bytes, in record order."""
+    old: list[tuple[int, bytes] | None] = []
+    found = iter(programs)
+    for index in range(table.count):
+        for offset in table.pointers:
+            pointer = image.u16(table.records + table.size * index + offset)
+            program = next(found)
+            if pointer == NO_POINTER or program is None:
+                old.append(None)
+            else:
+                old.append((pointer, b"".join(i.raw for i in program)))
+    return old
+
+
+def _link_records(
+    image: Image,
+    table: _Records,
+    programs: Sequence[Programs],
+    old: Sequence[tuple[int, bytes] | None],
+) -> Image:
+    """Pack the programs after the records, point at them, and size the section."""
+    if len(programs) != table.count:
+        msg = f"expected programs for {table.count} {table.name}s, not {len(programs)}"
+        raise LinkError(msg)
+    data = bytearray(image.data)
+    code = bytearray()
+    previous = iter(old)
+    for index, slots in enumerate(programs):
+        number = table.first + index
+        if len(slots) != len(table.pointers):
+            msg = f"{table.name} {number}: expected {len(table.pointers)} programs"
+            raise LinkError(msg)
+        record = table.records + table.size * index
+        for offset, lines in zip(table.pointers, slots, strict=True):
+            before = next(previous)
+            pointer = NO_POINTER
+            if lines is not None:
+                pointer = table.code + len(code)
+                try:
+                    program = assemble(lines, pointer)
+                    moved = _moves(lines, pointer, before)
+                except ProgramSyntaxError as error:
+                    msg = f"{table.name} {number}: {error}"
+                    raise LinkError(msg) from error
+                if moved:
+                    msg = (
+                        f"{table.name} {number}: a program branches to a fixed "
+                        "address or has undecoded bytes, so it can't be moved"
+                    )
+                    raise LinkError(msg)
+                code += program
+            data[record + offset : record + offset + 2] = pointer.to_bytes(2)
+    end = table.code + len(code)
+    if end > table.limit:
+        msg = (
+            f"the {table.name} programs need {len(code)} bytes, but only "
+            f"{table.limit - table.code} fit before the next section at "
+            f"0x{table.limit:04x}"
+        )
+        raise LinkError(msg)
+    # As on panels, bytes past the new end are left as they were.
+    data[table.code : end] = code
+    base = table.section.address
+    data[base + 1 : base + 3] = (end - base).to_bytes(2)
+    return Image(bytes(data))
+
+
+def _limit(memory: DeviceMemory, section: Section, image: Image) -> int:
+    later = [s.address for s in memory.sections.values() if s.address > section.address]
+    return min(later, default=len(image))
+
+
+def _sensor(image: Image) -> Sensor:
+    memory = decode(image)
+    if not isinstance(memory, Sensor):
+        msg = "only sensors have motion presets and light bands"
+        raise LinkError(msg)
+    return memory
+
+
+def link_sensor_presets(image: Image, presets: Sequence[Programs]) -> Image:
+    """Return `image` with the sensor's preset programs laid out anew.
+
+    `presets` gives each preset's (on motion, on no motion) programs, None
+    for no action. System Builder packs them straight after the preset
+    records, in preset order and on motion first, and the settings section
+    ends at the last program byte: every sensor at the test site follows
+    this. A disabled preset can't have programs.
+    """
+    memory = _sensor(image)
+    section = memory.sections.get(SENSOR_SETTINGS_SLOT)
+    if section is None or memory.motion_led is None:
+        msg = "the sensor has no settings section"
+        raise LinkError(msg)
+    for preset, slots in zip(memory.presets, presets, strict=False):
+        if not preset.enabled and any(lines is not None for lines in slots):
+            msg = f"preset {preset.preset} is disabled, so it can't have programs"
+            raise LinkError(msg)
+    table = _Records(
+        section=section,
+        records=section.address + 0x20,
+        size=PRESET_RECORD,
+        pointers=PRESET_POINTERS,
+        count=len(memory.presets),
+        limit=_limit(memory, section, image),
+        name="preset",
+        first=1,
+    )
+    found = [
+        p for preset in memory.presets for p in (preset.on_motion, preset.on_no_motion)
+    ]
+    return _link_records(
+        image, table, presets, _old_sensor_programs(image, table, found)
+    )
+
+
+def link_light_bands(image: Image, bands: Sequence[Sequence[str] | None]) -> Image:
+    """Return `image` with the light bands' action programs laid out anew.
+
+    `bands` gives each band's actions (None for none). They go straight
+    after the band records, at the end of the light section (the open-loop
+    sub-section is its last part); the number of bands stays as it is.
+    """
+    memory = _sensor(image)
+    section = memory.sections.get(LIGHT_DETECTOR_SLOT)
+    if section is None or memory.light is None:
+        msg = "the sensor has no light detector section"
+        raise LinkError(msg)
+    closed = image.u16(section.address + 0x12)
+    open_loop = image.u16(section.address + 0x14)
+    if open_loop < closed:
+        msg = "the open-loop settings aren't the last part of the light section"
+        raise LinkError(msg)
+    table = _Records(
+        section=section,
+        records=open_loop + 0x10,
+        size=BAND_RECORD,
+        pointers=BAND_POINTERS,
+        count=len(memory.light.bands),
+        limit=_limit(memory, section, image),
+        name="band",
+        first=0,
+    )
+    found = [band.actions for band in memory.light.bands]
+    return _link_records(
+        image,
+        table,
+        [(lines,) for lines in bands],
+        _old_sensor_programs(image, table, found),
+    )
