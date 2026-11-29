@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-11-29)
 
 The YAML output changed: each indicator in `panel.indicators` has four new
 keys, so export again from a dump before editing.
