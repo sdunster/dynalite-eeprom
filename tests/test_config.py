@@ -217,12 +217,12 @@ def test_edits_that_cant_be_written_are_listed() -> None:
     settings["presets"][1]["flags"] = 0xEE
     settings["motion_area"] = 99
     settings["light"]["bands"][0]["number"] = 5
-    del data["channels"]
+    del data["channels"]  # left out, so left as it is
     data["extra"] = 1
     with pytest.raises(ConfigError) as error:
         compile_config(data, image)
     assert str(error.value) == (
-        "can't write these (yet): channels (missing), sensor.motion_area, "
+        "can't write these (yet): sensor.motion_area, "
         "sensor.presets[1].flags, sensor.light.bands[0].number, extra (unknown)"
     )
 
@@ -874,12 +874,11 @@ def test_indicator_edit_wins_over_a_new_function() -> None:
     assert _indicator_bytes(result, 1) == "7f 30 11 00 fe ff 05 05"
 
 
-def test_indicators_cant_be_left_out() -> None:
+def test_indicators_left_out_stay_as_they_are() -> None:
     image = _indicator_panel().image()
     data = _document(image)
     del data["panel"]["indicators"]  # type: ignore[attr-defined]
-    with pytest.raises(ConfigError, match=r"panel.indicators \(missing\)"):
-        compile_config(data, image)
+    assert compile_config(data, image).data == image.data
 
 
 @pytest.mark.parametrize(
@@ -1058,12 +1057,11 @@ def test_gateway_listeners_stay_read_only() -> None:
         compile_config(data, image)
 
 
-def test_gateway_listeners_cant_be_left_out() -> None:
+def test_gateway_listeners_left_out_stay_as_they_are() -> None:
     image = _gateway().image()
     data = _document(image)
     del data["gateway"]["listeners"]  # type: ignore[attr-defined]
-    with pytest.raises(ConfigError, match=r"gateway.listeners \(missing\)"):
-        compile_config(data, image)
+    assert compile_config(data, image).data == image.data
 
 
 def test_export_area_cascading() -> None:
@@ -1256,3 +1254,15 @@ def test_compile_refuses_enabling_a_blank_sensor_preset() -> None:
     data["sensor"]["presets"][0]["enabled"] = True  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"presets\[0\].enabled: .*never set up"):
         compile_config(data, image)
+
+
+def test_compile_leaves_settings_the_document_leaves_out() -> None:
+    """A document from an older version, without newer keys, still compiles."""
+    image = temperature_panel().image()
+    data = _document(image)
+    panel = data["panel"]
+    assert isinstance(panel, dict)
+    del panel["temperature"], panel["proximity_timeout_s"]
+    assert compile_config(data, image).data == image.data
+    data["name"] = "Renamed"
+    assert decode(compile_config(data, image)).name == "Renamed"

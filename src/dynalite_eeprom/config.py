@@ -11,6 +11,10 @@ unless that gives back the same document (apart from ``programmed``). So an
 edit to anything that can't be written yet, such as a button program or a
 name, is refused with its path, never dropped.
 
+A setting the document leaves out stays as it is, so a document exported
+by an older version (which doesn't show everything a newer one does) still
+compiles. `compare` still reports such settings, as only on the device.
+
 The ``programmed`` stamp is set by compiling, not by the document: when
 anything else changes, it's set to the time given (System Builder does the
 same on each write).
@@ -84,6 +88,8 @@ FORMAT: Final = 1
 GLOBAL: Final = "global"
 """A sensor preset that uses the sensor's global no-motion timeout."""
 STAMP_KEY: Final = "programmed"
+MISSING: Final = "missing"
+"""`Difference.note` for a setting only the device has."""
 TENTH_TOLERANCE: Final = 1e-6
 """How far ``delta_c`` x 10 may be from a whole number (float rounding)."""
 WRITABLE: Final = """\
@@ -674,7 +680,7 @@ def _differences(wanted: object, got: object, path: str = "") -> list[Difference
         for key in [*got, *(k for k in wanted if k not in got)]:
             where = f"{path}.{key}" if path else str(key)
             if key not in wanted:
-                found.append(Difference(where, device=got[key], note="missing"))
+                found.append(Difference(where, device=got[key], note=MISSING))
             elif key not in got:
                 found.append(Difference(where, wanted[key], note="unknown"))
             else:
@@ -1298,7 +1304,10 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         # Checked when they were applied (some follow the button functions),
         # and encode verified they were written.
         panel["indicators"] = _indicators(memory.indicators)
-    if differences := _differences(wanted, _comparable(to_config(decode(result)))):
+    differences = _differences(wanted, _comparable(to_config(decode(result))))
+    # A setting the document leaves out (such as one a newer version shows,
+    # in a document exported before it) stays as it is.
+    if differences := [d for d in differences if d.note != MISSING]:
         msg = "can't write these (yet): " + ", ".join(map(str, differences))
         raise ConfigError(msg)
     return result

@@ -87,6 +87,10 @@ $ dynalite-eeprom compile hall.yaml --base hall.bin -o hall-new.bin
 dynalite-eeprom: can't write these (yet): sensor.motion_area
 ```
 
+A setting the document leaves out stays as it is, so a document exported by
+an older version, which shows less, still compiles. `check` lists such
+settings as only on the device.
+
 When anything changes, compiling sets the programming stamp to now, as System
 Builder does on each write (`--keep-stamp` leaves it).
 
