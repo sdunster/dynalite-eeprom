@@ -1087,6 +1087,14 @@ def _canonical_sensor(sensor: Data) -> Data:
     return sensor
 
 
+def _canonical_cascade(record: object) -> object:
+    """Return an area cascading record with its program assembled."""
+    if isinstance(record, dict) and isinstance(record.get("program"), list):
+        with suppress(ProgramSyntaxError, TypeError):
+            return {**record, "program": assemble(record["program"], 0).hex(" ")}
+    return record
+
+
 def _canonical_listeners(where: Data) -> None:
     """Replace the listeners in `where` with their entries, for comparing.
 
@@ -1117,6 +1125,10 @@ def _comparable(data: Data) -> Data:
             gateway["tasks"] = _canonical_tasks(gateway["tasks"])
     if isinstance(sensor := result.get("sensor"), dict):
         result["sensor"] = _canonical_sensor(sensor)
+    if isinstance(records := result.get("area_cascading"), list):
+        # Read-only, so not checked before: comments (area names) don't
+        # count, and a program that doesn't assemble is reported as changed.
+        result["area_cascading"] = [_canonical_cascade(r) for r in records]
     panel = result.get("panel")
     if isinstance(panel, dict):
         panel = dict(panel)

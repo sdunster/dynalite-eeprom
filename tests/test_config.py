@@ -19,6 +19,7 @@ from dynalite_eeprom.config import (
     load,
     to_config,
 )
+from dynalite_eeprom.site import AreaName
 
 from .builder import DATA, END, MemoryBuilder, recall
 from .test_devices import PACKET, cascading_panel, panel, sensor, temperature_panel
@@ -1068,6 +1069,18 @@ def test_export_area_cascading() -> None:
         "presets": "1-3, 5-7",
     }
     assert "area_cascading" not in _document(panel().image())
+
+
+def test_area_cascading_comments_dont_count() -> None:
+    image = cascading_panel().image()
+    names = {20: AreaName("Playroom", {4: "Off"})}
+    data = load(export(decode(image), names))
+    program = data["area_cascading"][0]["program"]  # type: ignore[index]
+    assert program[0] == "RecallPreset(LC=8, P=4, F=5)  // area 20 Playroom: Off"
+    assert compile_config(data, image).data == image.data
+    data["area_cascading"][0]["program"] = ["Nonsense()"]  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"area_cascading\[0\].program"):
+        compile_config(data, image)
 
 
 def test_export_area_cascading_beyond_the_channels() -> None:
