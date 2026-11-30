@@ -32,6 +32,7 @@ from .devices import (
     DeviceMemory,
     Gateway,
     Indicator,
+    IRReceiver,
     LightBand,
     LightDetector,
     Listener,
@@ -42,6 +43,7 @@ from .devices import (
     Task,
     button_records,
     decode,
+    level_percent,
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
@@ -352,6 +354,21 @@ def _sensor(memory: Sensor, names: AreaNames | None) -> Data:
         "light": None
         if memory.light is None
         else _light(memory.light, channels, names),
+        "startup_preset": memory.startup_preset,
+        "day_rhythm_areas": memory.day_rhythm_areas,
+        "ir": None if memory.ir is None else _ir(memory.ir),
+    }
+
+
+def _ir(ir: IRReceiver) -> Data:
+    return {
+        "enabled": ir.enabled,
+        "preset_fade_s": ir.preset_fade_ms / 1000,
+        "switch_fade_s": ir.switch_fade_ms / 1000,
+        "ramp_fade_s": ir.ramp_fade_ms / 1000,
+        "ramp_wait_s": ir.ramp_wait_ms / 1000,
+        "off_preset": ir.off_preset,
+        "ramp_down_level": f"{level_percent(ir.ramp_down_level)}%",
     }
 
 

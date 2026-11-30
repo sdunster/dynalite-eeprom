@@ -50,6 +50,15 @@ LIGHTWASH_RECORD: Final = 2
 TEMPERATURE_NO_BROADCAST: Final = 0x02
 """Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
+SENSOR_IR_SLOT: Final = 6
+SENSOR_DEVICE_SLOT: Final = 23
+"""A sensor's device settings: the start-up preset at +5."""
+DAY_RHYTHM_RECORDS: Final = range(21, 26)
+"""A sensor's channel records for "Rhythm Receive" day rhythms 1-5."""
+IR_DISABLED: Final = 0x01
+"""IR section header byte 3, bit 0: set when IR control is disabled (a guess,
+by analogy with Lightwash; every site sensor has it clear)."""
+FADE_UNIT_MS: Final = 10
 GATEWAY_TASK_SLOT: Final = 19
 
 CHANNEL_RECORD: Final = 14
@@ -369,6 +378,28 @@ class LightDetector:
     bands: list[LightBand]
 
 
+@dataclass(frozen=True, slots=True)
+class IRReceiver:
+    """A sensor's IR receiver settings (slot 6, System Builder's IR Settings).
+
+    The fades are 24-bit, in 10 ms units (a 16-bit write at +0x14, the
+    preset fade, was confirmed; the top byte of each is assumed).
+    """
+
+    enabled: bool
+    preset_fade_ms: int
+    switch_fade_ms: int
+    """"Fade time for switching channel level"."""
+    ramp_fade_ms: int
+    """"Fade time for ramping channel level"."""
+    ramp_wait_ms: int
+    off_preset: int
+    ramp_down_level: int
+    """"Target level for ramping down", as a level byte (0x4b = 30 %)."""
+    raw: bytes
+    """The section's 0x30 bytes."""
+
+
 @dataclass(slots=True, kw_only=True)
 class Sensor(DeviceMemory):
     """A DUS360CR or DUS90CS sensor."""
@@ -381,6 +412,12 @@ class Sensor(DeviceMemory):
     resend_inhibit_s: int | None = None
     presets: list[SensorPreset] = field(default_factory=list)
     light: LightDetector | None = None
+    startup_preset: int | None = None
+    """System Builder's "Start-up Preset" (slot 23 +5)."""
+    ir: IRReceiver | None = None
+    day_rhythm_areas: list[int] = field(default_factory=list)
+    """The areas of "Rhythm Receive" day rhythms 1-5 (channel records
+    21-25; 1 = unassigned)."""
 
 
 @dataclass(slots=True, kw_only=True)
@@ -719,6 +756,39 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
         memory.presets = _read_sensor_presets(image, settings)
     if (light := memory.sections.get(LIGHT_DETECTOR_SLOT)) is not None:
         memory.light = _read_light_detector(image, light)
+    if (device := memory.sections.get(SENSOR_DEVICE_SLOT)) is not None:
+        memory.startup_preset = image.u8(device.address + 5)
+    if (ir := memory.sections.get(SENSOR_IR_SLOT)) is not None:
+        memory.ir = _read_ir(image, ir)
+    if len(memory.channels) > DAY_RHYTHM_RECORDS[-1]:
+        memory.day_rhythm_areas = [memory.channels[i].area for i in DAY_RHYTHM_RECORDS]
+
+
+def level_percent(level: int) -> int:
+    """Return a level byte (0-254) as the rounded percent System Builder shows.
+
+    0x4b shows as 30 % and 0x65 as 40 %.
+    """
+    return round(level * 100 / 0xFE)
+
+
+def _read_ir(image: Image, section: Section) -> IRReceiver:
+    """Read the IR section: flags at +3, settings from +0x13."""
+    base = section.address
+
+    def fade(offset: int) -> int:
+        return int.from_bytes(image.read(base + offset, 3)) * FADE_UNIT_MS
+
+    return IRReceiver(
+        enabled=not image.u8(base + 3) & IR_DISABLED,
+        preset_fade_ms=fade(0x13),
+        switch_fade_ms=fade(0x16),
+        ramp_fade_ms=fade(0x19),
+        ramp_wait_ms=image.u8(base + 0x1C) * FADE_UNIT_MS,
+        off_preset=image.u8(base + 0x20),
+        ramp_down_level=image.u8(base + 0x21),
+        raw=image.read(base, 0x22),
+    )
 
 
 def _program_at(image: Image, pointer: int, limit: int) -> list[Instruction] | None:

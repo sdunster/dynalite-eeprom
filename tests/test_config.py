@@ -25,7 +25,14 @@ from dynalite_eeprom.functions import expand
 from dynalite_eeprom.site import AreaName
 
 from .builder import DATA, END, MemoryBuilder, recall
-from .test_devices import PACKET, cascading_panel, panel, sensor, temperature_panel
+from .test_devices import (
+    PACKET,
+    cascading_panel,
+    ir_sensor,
+    panel,
+    sensor,
+    temperature_panel,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -74,6 +81,7 @@ BUILDERS: list[Callable[[], MemoryBuilder]] = [
     cascading_panel,
     temperature_panel,
     sensor,
+    ir_sensor,
     _bare_sensor,
     _relay_controller,
     _gateway,
@@ -1161,3 +1169,24 @@ def test_compare_reads_a_task_buttons_target_from_its_record() -> None:
     ]
     del as_programs["panel"]["buttons"]  # type: ignore[attr-defined]
     assert [str(d) for d in compare(as_programs, memory)] == ["panel.buttons (missing)"]
+
+
+def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
+    image = ir_sensor().image()
+    data = _document(image)
+    sensor_data = data["sensor"]
+    assert isinstance(sensor_data, dict)
+    assert sensor_data["startup_preset"] == 1
+    assert sensor_data["day_rhythm_areas"] == [19, 1, 1, 1, 1]
+    assert sensor_data["ir"] == {
+        "enabled": True,
+        "preset_fade_s": 2.0,
+        "switch_fade_s": 3.0,
+        "ramp_fade_s": 2.0,
+        "ramp_wait_s": 0.5,
+        "off_preset": 4,
+        "ramp_down_level": "40%",
+    }
+    sensor_data["ir"]["preset_fade_s"] = 3.0
+    with pytest.raises(ConfigError, match=r"sensor.ir.preset_fade_s"):
+        compile_config(data, image)

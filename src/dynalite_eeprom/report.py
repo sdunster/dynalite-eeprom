@@ -16,6 +16,7 @@ from .devices import (
     RelayController,
     Sensor,
     Task,
+    level_percent,
 )
 from .program import (
     Branch,
@@ -279,6 +280,20 @@ def _sensor(memory: Sensor) -> list[str]:
         f"resend inhibit: {memory.resend_inhibit_s} s",
         f"motion LED: {led}",
     ]
+    if memory.startup_preset is not None:
+        lines.append(f"start-up preset: {memory.startup_preset}")
+    if memory.ir is not None:
+        ir = memory.ir
+        lines.append(
+            f"IR: {'enabled' if ir.enabled else 'disabled'}, fades "
+            f"{_seconds(ir.preset_fade_ms)} preset / {_seconds(ir.switch_fade_ms)} "
+            f"switch / {_seconds(ir.ramp_fade_ms)} ramp, ramp wait "
+            f"{_seconds(ir.ramp_wait_ms)}, off preset {ir.off_preset}, ramp down to "
+            f"{level_percent(ir.ramp_down_level)} %"
+        )
+    if memory.day_rhythm_areas:
+        areas = ", ".join(map(str, memory.day_rhythm_areas))
+        lines.append(f"day rhythm areas: {areas}")
     if memory.light is not None:
         lines += _light(memory.light, memory.channels)
     for preset in memory.presets:

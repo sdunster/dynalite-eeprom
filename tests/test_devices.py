@@ -1,3 +1,5 @@
+from typing import Final
+
 from dynalite_eeprom import (
     Gateway,
     Panel,
@@ -8,7 +10,8 @@ from dynalite_eeprom import (
     Unsupported,
     decode,
 )
-from dynalite_eeprom.devices import button_records
+from dynalite_eeprom.devices import button_records, level_percent
+from dynalite_eeprom.report import render
 
 from .builder import BNE, DATA, END, MemoryBuilder, branch, lda_port, ramp, recall, stop
 
@@ -454,3 +457,44 @@ def test_panel_lightwash() -> None:
     bare = decode(panel().image())
     assert isinstance(bare, Panel)
     assert bare.lightwash is None
+
+
+IR_SECTION: Final = bytes.fromhex(
+    "fe" + "ff" * 12 + "02 ff 00 00 00 c8 00 01 2c 00 00 c8 32 00 00 00 04 65"
+)
+
+
+def ir_sensor() -> MemoryBuilder:
+    """The hall sensor's IR, start-up and day rhythm settings (2026-11-30)."""
+    builder = sensor()
+    builder.channels([(7, 0)] * 21 + [(19, 0)] + [(1, 0)] * 4)
+    builder.section(0x0A00, 0x02, IR_SECTION, slot=6, size=0x30)
+    builder.section(0x1800, DATA, bytes.fromhex("ff 00 01"), slot=23, size=0x1F4)
+    return builder
+
+
+def test_sensor_ir_start_up_and_day_rhythms() -> None:
+    memory = decode(ir_sensor().image())
+    assert isinstance(memory, Sensor)
+    assert memory.startup_preset == 1
+    assert memory.day_rhythm_areas == [19, 1, 1, 1, 1]
+    assert memory.ir is not None
+    ir = memory.ir
+    assert (ir.enabled, ir.preset_fade_ms, ir.switch_fade_ms, ir.ramp_fade_ms) == (
+        True,
+        2000,
+        3000,
+        2000,
+    )
+    assert (ir.ramp_wait_ms, ir.off_preset, ir.ramp_down_level) == (500, 4, 0x65)
+    assert level_percent(0x4B) == 30
+    lines = render(memory).splitlines()
+    assert "start-up preset: 1" in lines
+    assert "day rhythm areas: 19, 1, 1, 1, 1" in lines
+    assert (
+        "IR: enabled, fades 2 s preset / 3 s switch / 2 s ramp, ramp wait 0.5 s, "
+        "off preset 4, ramp down to 40 %"
+    ) in lines
+    plain = decode(sensor().image())
+    assert isinstance(plain, Sensor)
+    assert (plain.startup_preset, plain.ir, plain.day_rhythm_areas) == (None, None, [])

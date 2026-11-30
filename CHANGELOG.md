@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Sensors' start-up preset (slot 23 +5), IR receiver settings (slot 6:
+  System Builder's IR Settings fades, ramp wait, off preset and ramp-down
+  level) and Rhythm Receive day rhythm areas (channel records 21-25) are
+  decoded, from a controlled System Builder change: `sensor.startup_preset`,
+  `sensor.ir` and `sensor.day_rhythm_areas` in the YAML (read-only), new
+  `IRReceiver` and `devices.level_percent`, and lines in `show`. Documents
+  exported before don't have these keys, so export again before editing a
+  sensor.
+
 - Buttons that start, stop, pause or resume a task on another device (a
   PDEG, say) show as the `TaskControl` function: `{name: TaskControl,
   device: 0xdc, box: 90, task: 2, action: start}`, System Builder's
