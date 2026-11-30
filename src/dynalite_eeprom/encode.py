@@ -15,7 +15,8 @@ Writable so far:
 - relay controllers and panels: channel records' area and logical channel;
   on panels, also their off preset;
 - panels: each button indicator's mode, option byte, preset, LED flags and
-  brightness levels;
+  brightness levels; the temperature sensor's broadcast flag, trigger
+  times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout, and the light
   detector's settings and band limits (not the number of bands or their
@@ -38,7 +39,9 @@ from .devices import (
     LED_DISABLED,
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
+    PANEL_TEMPERATURE_SLOT,
     SENSOR_SETTINGS_SLOT,
+    TEMPERATURE_NO_BROADCAST,
     DeviceMemory,
     LightDetector,
     Panel,
@@ -192,6 +195,18 @@ def _put_indicators(
             patch.put(at + 6, bytes((value, value)))
 
 
+def _put_panel_temperature(patch: _Patch, memory: Panel, original: Panel) -> None:
+    section = original.sections.get(PANEL_TEMPERATURE_SLOT)
+    wanted, before = memory.temperature, original.temperature
+    if section is None or wanted is None or before is None or wanted == before:
+        return
+    base = section.address + 0x11
+    patch.bit(base, TEMPERATURE_NO_BROADCAST, not wanted.broadcast)
+    patch.uint(base + 1, wanted.min_trigger_s, 2, "temperature minimum trigger")
+    patch.uint(base + 3, wanted.max_trigger_s, 2, "temperature maximum trigger")
+    patch.uint(base + 5, wanted.delta_tenths, 1, "temperature delta")
+
+
 def _indicator_preset(preset: int | None, what: str) -> int:
     """Return the byte that stores an indicator's preset (BLANK for none)."""
     if preset is None:
@@ -326,6 +341,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
         _put_channels(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)
+        _put_panel_temperature(patch, memory, original)
     if isinstance(memory, Sensor) and isinstance(original, Sensor):
         _put_sensor(patch, memory, original)
     result = Image(bytes(patch.data))

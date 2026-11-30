@@ -28,6 +28,7 @@ import yaml
 from .devices import (
     CASCADE_FLAGS,
     LIGHTWASH_RECORD,
+    TEMPERATURE_NO_BROADCAST,
     CascadeRecord,
     DeviceMemory,
     Gateway,
@@ -82,6 +83,8 @@ FORMAT: Final = 1
 GLOBAL: Final = "global"
 """A sensor preset that uses the sensor's global no-motion timeout."""
 STAMP_KEY: Final = "programmed"
+TENTH_TOLERANCE: Final = 1e-6
+"""How far ``delta_c`` x 10 may be from a whole number (float rounding)."""
 WRITABLE: Final = """\
 Writable now: the device name, `text`, relay outputs' area and channel,
 panel buttons (label, flags, and a
@@ -91,7 +94,8 @@ button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and
 program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
-syntax, or a raw entry),
+syntax, or a raw entry), panel temperature (broadcast, min_trigger_s,
+max_trigger_s, delta_c; flags follows broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each enabled preset's timeout_s, on_motion and on_no_motion programs, and
 the light settings and each band's limits and actions (not the number of
@@ -864,6 +868,39 @@ def _apply_indicators(memory: Panel, data: Data) -> None:
         _edit_indicators(memory, original, panel["indicators"])
 
 
+def _apply_panel_temperature(memory: Panel, data: Data) -> None:
+    """Apply ``panel.temperature``: broadcast, trigger times and delta.
+
+    ``flags`` is shown for reference; its bit 1 follows ``broadcast``.
+    """
+    before = memory.temperature
+    panel = _get(data, "panel", "")
+    if before is None or not isinstance(panel, dict):
+        return
+    if panel.get("temperature") is None:
+        return
+    where = "panel.temperature"
+    settings = panel["temperature"]
+    broadcast = _bool(settings, "broadcast", where)
+    delta = _get(settings, "delta_c", where)
+    if isinstance(delta, bool) or not isinstance(delta, (int, float)):
+        msg = f"{where}.delta_c: expected a number of degrees, got {delta!r}"
+        raise ConfigError(msg)
+    tenths = round(delta * 10)
+    if abs(tenths - delta * 10) > TENTH_TOLERANCE:
+        msg = f"{where}.delta_c: must be a multiple of 0.1 °C, got {delta!r}"
+        raise ConfigError(msg)
+    flags = before.flags & ~TEMPERATURE_NO_BROADCAST
+    memory.temperature = replace(
+        before,
+        broadcast=broadcast,
+        flags=flags if broadcast else flags | TEMPERATURE_NO_BROADCAST,
+        min_trigger_s=_int(settings, "min_trigger_s", where),
+        max_trigger_s=_int(settings, "max_trigger_s", where),
+        delta_tenths=tenths,
+    )
+
+
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
     if isinstance(memory, Sensor):
@@ -873,6 +910,7 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
     if isinstance(memory, Panel):
         _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
+        _apply_panel_temperature(memory, data)
 
 
 def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
@@ -1178,6 +1216,11 @@ def _comparable(data: Data, *, targets: bool = False) -> Data:
             panel["buttons"] = _canonical_buttons(panel["buttons"], targets=targets)
         if isinstance(panel.get("tasks"), list):
             panel["tasks"] = _canonical_tasks(panel["tasks"])
+        temperature = panel.get("temperature")
+        if isinstance(temperature, dict) and isinstance(temperature.get("flags"), int):
+            # Bit 1 is shown as `broadcast`.
+            flags = temperature["flags"] & ~TEMPERATURE_NO_BROADCAST
+            panel["temperature"] = {**temperature, "flags": flags}
         result["panel"] = panel
     return result
 

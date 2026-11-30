@@ -244,6 +244,12 @@ sorted, as System Builder does, and anything after them in the text section
 moves along unchanged. A gateway's text is never rewritten: its section
 holds more than names.
 
+A panel's temperature sensor is writable: `panel.temperature`'s
+`broadcast` (System Builder's "Broadcast temperature", bit 1 of `flags`),
+`min_trigger_s` and `max_trigger_s` (the shortest and longest time between
+reports) and `delta_c` (the change that triggers a report, in steps of
+0.1 °C). The other `flags` bits are shown for reference only.
+
 Relay controllers' outputs are writable: each output's `area` and logical
 `channel`, written in place in its channel record (the record's other
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
@@ -300,7 +306,8 @@ gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
 every device; relay controller outputs' area and logical channel; panel
 buttons (through the YAML configuration); panel indicators' mode, option
-byte, preset, LED flags and brightness levels; and on sensors
+byte, preset, LED flags and brightness levels; the panel temperature
+sensor's broadcast flag, trigger times and delta; and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
 delay, the resend inhibit period, and the light detector's settings and band
 limits (sensor programs are laid out by `link_sensor_presets` and

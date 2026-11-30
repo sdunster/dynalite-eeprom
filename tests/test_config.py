@@ -1137,10 +1137,51 @@ def test_export_panel_temperature() -> None:
         "max_trigger_s": 900,
         "delta_c": 0.2,
     }
+
+
+def test_compile_panel_temperature() -> None:
+    """Broadcast flips flags bit 1 only; times and delta are written in place."""
     image = temperature_panel().image()
     data = _document(image)
-    data["panel"]["temperature"]["broadcast"] = False  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"panel.temperature.broadcast"):
+    settings = data["panel"]["temperature"]  # type: ignore[index]
+    settings["broadcast"] = False
+    compiled = compile_config(data, image)
+    assert changes(image, compiled) == [Change(0x0E41, b"\xfe")]
+    memory = decode(compiled)
+    assert isinstance(memory, Panel)
+    assert memory.temperature is not None
+    assert (memory.temperature.broadcast, memory.temperature.flags) == (False, 0xFE)
+    settings |= {"broadcast": True, "min_trigger_s": 60, "max_trigger_s": 600}
+    settings["delta_c"] = 0.5
+    assert changes(image, compile_config(data, image)) == [
+        Change(0x0E43, b"\x3c\x02\x58\x05")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "error"),
+    [
+        ("delta_c", 0.25, "multiple of 0.1"),
+        ("delta_c", "0.2", "expected a number"),
+        ("delta_c", 25.6, "doesn't fit"),
+        ("max_trigger_s", 70000, "doesn't fit"),
+        ("broadcast", "yes", "expected true or false"),
+    ],
+)
+def test_compile_panel_temperature_refuses(key: str, value: object, error: str) -> None:
+    image = temperature_panel().image()
+    data = _document(image)
+    data["panel"]["temperature"][key] = value  # type: ignore[index]
+    with pytest.raises(ConfigError, match=error):
+        compile_config(data, image)
+
+
+def test_panel_temperature_flags_are_read_only() -> None:
+    """Bits other than broadcast can't be written yet."""
+    image = temperature_panel().image()
+    data = _document(image)
+    data["panel"]["temperature"]["flags"] = 0xF8  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"panel.temperature.flags"):
         compile_config(data, image)
 
 
