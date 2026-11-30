@@ -358,11 +358,11 @@ def test_indicators_follow_the_button_functions() -> None:
             checked += 1
     assert checked > 100
     # The ensuite's button 1 is a Custom function in System Builder that has
-    # the same programs as a toggle; the other two are toggles with option 0.
+    # the same programs as a toggle; the hall's button 2 is a toggle with
+    # option 0.
     assert sorted(different) == [
         ("fd-001", 2, "7f701100fe000303"),
         ("fd-021", 1, "7f3f1100feff0000"),
-        ("fd-021", 6, "7e701100fe000303"),
     ]
 
 
@@ -380,8 +380,8 @@ def test_indicator_leds_and_levels() -> None:
                 unlit.append((path.name[:6], indicator.number))
             seen += 1
     assert seen > 100
-    # The ensuite fan's LED, fixed on the panel since this snapshot.
-    assert unlit == [("fd-021", 6)]
+    # Only the ensuite fan's LED ever had bit 0 clear, and it's fixed now.
+    assert unlit == []
 
 
 def _text(
