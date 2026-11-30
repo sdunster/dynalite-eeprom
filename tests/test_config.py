@@ -9,16 +9,19 @@ from typing import TYPE_CHECKING, Final
 import pytest
 import yaml
 
-from dynalite_eeprom import Change, Image, RelayController, changes, decode
+from dynalite_eeprom import Change, Image, Panel, RelayController, changes, decode
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, run
 from dynalite_eeprom.config import (
     ConfigError,
     Data,
+    compare,
     compile_config,
     export,
     load,
     to_config,
 )
+from dynalite_eeprom.devices import button_records
+from dynalite_eeprom.functions import expand
 from dynalite_eeprom.site import AreaName
 
 from .builder import DATA, END, MemoryBuilder, recall
@@ -735,6 +738,17 @@ def _off_presets(image: Image, number: int) -> tuple[int, int]:
             5,
         ),
         ({"name": "LocalTaskControl", "task": 1}, "7f ff 11 00 fe ff ff ff", 0),
+        (
+            {
+                "name": "TaskControl",
+                "device": 0xDC,
+                "box": 90,
+                "task": 2,
+                "action": "start",
+            },
+            "7f ff 11 00 fe ff ff ff",
+            0,
+        ),
     ],
 )
 def test_indicator_follows_a_new_function(
@@ -742,7 +756,7 @@ def test_indicator_follows_a_new_function(
 ) -> None:
     image = _indicator_panel().image()
     data = _document(image)
-    if function["name"] != "LocalTaskControl":
+    if function["name"] not in {"LocalTaskControl", "TaskControl"}:
         function = {**function, "area": 5, "lc": 14}
     _buttons(data)[0]["function"] = function
     result = compile_config(data, image)
@@ -1120,3 +1134,30 @@ def test_export_panel_temperature() -> None:
     data["panel"]["temperature"]["broadcast"] = False  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"panel.temperature.broadcast"):
         compile_config(data, image)
+
+
+def test_compare_reads_a_task_buttons_target_from_its_record() -> None:
+    """A TaskControl function hides its record's area; programs show it."""
+    image = _paired_panel().image()
+    data = _document(image)
+    function = {"name": "TaskControl", "device": 0xDC, "box": 90, "task": 2}
+    _buttons(data)[0]["function"] = {**function, "action": "start"}
+    memory = decode(compile_config(data, image))
+    exported = to_config(memory)
+    button = _buttons(exported)[0]
+    assert "area" not in button
+    assert isinstance(memory, Panel)
+    records = button_records(memory)
+    assert records is not None
+    area = memory.channels[records[1][0]].area
+    as_programs = load(export(memory))
+    first = _buttons(as_programs)[0]
+    first["events"] = expand(first.pop("function"))  # type: ignore[arg-type]
+    first["area"] = area
+    assert compare(as_programs, memory) == []
+    first["area"] = area + 1
+    assert [str(d) for d in compare(as_programs, memory)] == [
+        "panel.buttons[0].target[0]"
+    ]
+    del as_programs["panel"]["buttons"]  # type: ignore[attr-defined]
+    assert [str(d) for d in compare(as_programs, memory)] == ["panel.buttons (missing)"]

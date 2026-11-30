@@ -186,11 +186,13 @@ that function instead of its programs:
 function: {name: TogglePreset, area: 144, on_preset: 1, off_preset: 4, fade: 0, lc: 16}
 ```
 
-Known functions: `RecallUserPreset`, `TogglePreset`, `OneTouchRampOnly` and
-`LocalTaskControl`. A function is only shown when expanding it gives back
-exactly the button's programs. At the test site that's every button System
-Builder's export gives one of these functions (154 buttons), with the
-export's settings.
+Known functions: `RecallUserPreset`, `TogglePreset`, `OneTouchRampOnly`,
+`LocalTaskControl` and `TaskControl` (a task on another device, such as a
+PDEG: `{name: TaskControl, device: 0xdc, box: 90, task: 2, action:
+start}`; actions `start`, `stop`, `pause`, `resume`). A function is only
+shown when expanding it gives back exactly the button's programs. At the
+test site that's every button System Builder's export gives one of these
+functions (160 buttons), with the export's settings.
 
 Panel buttons are writable: give each a `function`, or `events` with a
 program per event (press, short press, hold, release), and set `flags`.

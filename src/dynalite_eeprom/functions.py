@@ -21,13 +21,18 @@ The functions and the events they use, as compiled by System Builder
   maximum level if the channel is off, otherwise up or down by its ramp
   direction (port 42, bit 0); release stops the fade.
 - ``LocalTaskControl``: press runs one of the device's tasks.
+- ``TaskControl``: press starts (stops, pauses or resumes) a task on
+  another device, such as a PDEG, with a physical DyNet packet
+  ``5c DEVICE BOX OP TASK 00 00``: OP 0x10 start, 0x11 stop, 0x12 pause,
+  0x13 resume (the DyNet opcode list; start confirmed on the test site,
+  where a "Night" press made the PDEG run its task 2).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from .program import Instruction, RampToLevel, RecallPreset, RunLocalTask
+from .program import Instruction, RampToLevel, RecallPreset, RunLocalTask, SendPacket
 from .syntax import JOIN_ALL, ProgramSyntaxError, format_level, format_program
 
 if TYPE_CHECKING:
@@ -45,7 +50,12 @@ FUNCTIONS: Final = (
     "TogglePreset",
     "OneTouchRampOnly",
     "LocalTaskControl",
+    "TaskControl",
 )
+
+PHYSICAL: Final = 0x5C
+TASK_ACTIONS: Final = {"start": 0x10, "stop": 0x11, "pause": 0x12, "resume": 0x13}
+"""The physical opcode for each TaskControl action."""
 
 
 def _seconds_value(ms: int) -> int | float:
@@ -82,6 +92,27 @@ def _ramp(settings: Settings, level_key: str) -> str:
         f"RampToLevel(LC={settings['lc']}, L={settings[level_key]}, "
         f"T={settings['ramp_time']:g}{_join_text(settings)})"
     )
+
+
+def _task_control(settings: Settings) -> list[str]:
+    action = settings["action"]
+    if action not in TASK_ACTIONS:
+        msg = f"TaskControl: action {action!r} isn't one of {', '.join(TASK_ACTIONS)}"
+        raise ProgramSyntaxError(msg)
+    values = []
+    for key in ("device", "box", "task"):
+        value = settings[key]
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or not 0 <= value <= 0xFF
+        ):
+            msg = f"TaskControl: {key} {value!r} isn't a number from 0 to 255"
+            raise ProgramSyntaxError(msg)
+        values.append(value)
+    device, box, task = values
+    packet = (PHYSICAL, device, box, TASK_ACTIONS[str(action)], task, 0, 0)
+    return [f"DyNet({', '.join(f'0x{b:02x}' for b in packet)})", "Null"]
 
 
 def _check(settings: Settings, keys: Sequence[str]) -> None:
@@ -134,6 +165,9 @@ def expand(settings: Settings) -> dict[str, list[str]]:
         case "LocalTaskControl":
             _check(settings, ("task",))
             return {"press": [f"RunLocalTask({settings['task']})", "Null"]}
+        case "TaskControl":
+            _check(settings, ("device", "box", "task", "action"))
+            return {"press": _task_control(settings)}
     msg = f"unknown button function {function!r} (known: {', '.join(FUNCTIONS)})"
     raise ProgramSyntaxError(msg)
 
@@ -194,6 +228,18 @@ def _candidates(events: Mapping[str, Sequence[Instruction]]) -> list[Settings]:
         )
     if task := _first(press, 0, RunLocalTask):
         candidates.append({"name": "LocalTaskControl", "task": task.task + 1})
+    actions = {op: name for name, op in TASK_ACTIONS.items()}
+    packet = _first(press, 0, SendPacket)
+    if packet and packet.packet[0] == PHYSICAL and packet.packet[3] in actions:
+        candidates.append(
+            {
+                "name": "TaskControl",
+                "device": packet.packet[1],
+                "box": packet.packet[2],
+                "task": packet.packet[4],
+                "action": actions[packet.packet[3]],
+            }
+        )
     return candidates
 
 

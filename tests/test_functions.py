@@ -127,6 +127,21 @@ def test_local_task_control() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("op", "action"),
+    [(0x10, "start"), (0x11, "stop"), (0x12, "pause"), (0x13, "resume")],
+)
+def test_task_control(op: int, action: str) -> None:
+    packet = bytes([0x5C, 0xDC, 0x5A, op, 0x02, 0, 0])
+    assert check(button(packet + END)) == {
+        "name": "TaskControl",
+        "device": 0xDC,
+        "box": 90,
+        "task": 2,
+        "action": action,
+    }
+
+
 def test_a_channel_outside_the_records() -> None:
     settings = check(button(recall(9, 1, 0) + END))
     assert settings == {"name": "RecallUserPreset", "preset": 1, "fade": 0, "lc": 9}
@@ -152,6 +167,11 @@ def test_a_channel_outside_the_records() -> None:
         (None, toggle(0, 1, 4, 0, CODE), dim(0, CODE + len(toggle(0, 1, 4, 0, 0)))),
         # No programs at all.
         (),
+        # Start a task with an initial accumulator: no setting for it.
+        (bytes.fromhex("5c dc 5a 10 02 07 00") + END,),
+        # A logical packet, and a physical one that isn't task control.
+        (bytes.fromhex("1c dc 5a 10 02 00 00") + END,),
+        (bytes.fromhex("5c dc 5a 14 02 00 00") + END,),
     ],
 )
 def test_near_misses_stay_programs(events: tuple[bytes | None, ...]) -> None:
@@ -167,6 +187,40 @@ def test_near_misses_stay_programs(events: tuple[bytes | None, ...]) -> None:
         (
             {"name": "LocalTaskControl", "task": 1, "colour": "red"},
             "LocalTaskControl: unknown colour",
+        ),
+        (
+            {"name": "TaskControl", "device": 1, "box": 2, "task": 3, "action": "x"},
+            "action 'x' isn't one of start, stop, pause, resume",
+        ),
+        (
+            {
+                "name": "TaskControl",
+                "device": 1,
+                "box": 256,
+                "task": 3,
+                "action": "stop",
+            },
+            "box 256 isn't a number from 0 to 255",
+        ),
+        (
+            {
+                "name": "TaskControl",
+                "device": "1",
+                "box": 2,
+                "task": 3,
+                "action": "stop",
+            },
+            "device '1' isn't a number",
+        ),
+        (
+            {
+                "name": "TaskControl",
+                "device": 1,
+                "box": 2,
+                "task": True,
+                "action": "stop",
+            },
+            "task True isn't a number",
         ),
         (
             {"name": "TogglePreset", "lc": 0, "fade": 0, "extra": 1},

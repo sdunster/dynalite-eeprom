@@ -233,6 +233,13 @@ _FUNCTION_SETTINGS = {
         "ramp_time": _int(b, "ramp_rate") / 1000,
         "min_level": f"{_int(b, 'min_ramp_level')}%",
     },
+    "TaskControlFunction": lambda b: {
+        "name": "TaskControl",
+        "device": _int(b, "device_code"),
+        "box": _int(b, "box_number"),
+        "task": _int(b, "task_number"),
+        "action": {1: "start"}[_int(b, "control_type")],
+    },
     "LocalTaskControlFunction": lambda b: {
         "name": "LocalTaskControl",
         "task": _int(b, "task_number"),

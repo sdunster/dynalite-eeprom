@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Buttons that start, stop, pause or resume a task on another device (a
+  PDEG, say) show as the `TaskControl` function: `{name: TaskControl,
+  device: 0xdc, box: 90, task: 2, action: start}`, System Builder's
+  TaskControlFunction. It's writable like the other functions, and gets
+  the indicator System Builder gives it (none). Such buttons' YAML changes
+  from `events` to `function`; a document with the old `events` still
+  compiles to the same bytes, and `check` doesn't count the difference.
+
 ## 0.4.1 (2026-11-30)
 
 - Whole sites: `export FILE… -d DIR` exports several dumps, one file

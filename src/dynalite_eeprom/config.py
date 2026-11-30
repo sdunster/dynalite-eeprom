@@ -111,6 +111,7 @@ INDICATOR_DEFAULTS: Final[dict[str, tuple[int, int, str | None]]] = {
     "TogglePreset": (0x70, 0xFF, "off_preset"),
     "OneTouchRampOnly": (0x4F, 0x00, "off_preset"),
     "LocalTaskControl": (0xFF, 0xFF, None),
+    "TaskControl": (0xFF, 0xFF, None),
 }
 """The indicator System Builder gives each button function: its mode, its
 option byte, and the function setting that holds the preset it follows (none
@@ -180,8 +181,9 @@ def _button(
     data["flags"] = Hex(button.flags)
     settings = recognise(button, channels)
     if settings is not None:
-        if isinstance(join := settings.get("join"), int):
-            settings["join"] = Hex(join)
+        for key in ("join", "device"):
+            if isinstance(value := settings.get(key), int):
+                settings[key] = Hex(value)
         data["function"] = Inline(settings)
         return data
     if record is not None:
@@ -1246,4 +1248,29 @@ def compare(data: Data, memory: DeviceMemory) -> list[Difference]:
     ) as error:
         msg = f"the document isn't well formed: {error}"
         raise ConfigError(msg) from error
-    return found + _differences(wanted, _comparable(got, targets=True))
+    device = _comparable(got, targets=True)
+    if isinstance(memory, Panel):
+        _shown_targets(wanted, device, memory)
+    return found + _differences(wanted, device)
+
+
+def _shown_targets(wanted: Data, device: Data, memory: Panel) -> None:
+    """Give `device`'s buttons the targets `wanted` shows that it doesn't.
+
+    A function that doesn't act on its channel record (a task) doesn't
+    show the record's area, so a document that shows it as programs, with
+    the button's area, would always differ. The record is the device's
+    target.
+    """
+    records = button_records(memory) or {}
+    ours, theirs = (
+        part.get("buttons") if isinstance(part := d.get("panel"), dict) else None
+        for d in (wanted, device)
+    )
+    if not isinstance(ours, list) or not isinstance(theirs, list):
+        return
+    for mine, button in zip(ours, theirs, strict=False):
+        number = button.get("number")
+        if "target" in mine and "target" not in button and number in records:
+            record = memory.channels[records[number][0]]
+            button["target"] = [record.area, record.channel]
