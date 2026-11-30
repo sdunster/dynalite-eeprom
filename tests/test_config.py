@@ -1129,7 +1129,10 @@ def test_export_panel_temperature() -> None:
     panel_data = _document(temperature_panel().image())["panel"]
     assert isinstance(panel_data, dict)
     assert panel_data["temperature"] == {
+        "control": True,
         "broadcast": True,
+        "respond": True,
+        "offset_c": 0.0,
         "flags": 0xFC,
         "min_trigger_s": 30,
         "max_trigger_s": 900,
@@ -1326,4 +1329,32 @@ def test_compile_refuses_bad_channel_edits() -> None:
     data = _document(image)
     _entry(data, 5)["role"] = "lightwash"
     with pytest.raises(ConfigError, match=r"channels\[5\].role"):
+        compile_config(data, image)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # Each as System Builder wrote it on 2026-12-01 (pantry fd:23).
+        ("control", False, Change(0x0E41, b"\xfd")),
+        ("respond", False, Change(0x90 + 0x1C + 14 * 5 + 4, b"\xff")),
+        ("offset_c", 1.5, Change(0x0E33, b"\x0f")),
+    ],
+)
+def test_compile_panel_temperature_settings(
+    key: str, value: object, change: Change
+) -> None:
+    image = temperature_panel().image()
+    data = _document(image)
+    data["panel"]["temperature"][key] = value  # type: ignore[index]
+    result = compile_config(data, image)
+    assert changes(image, result) == [change]
+    assert _document(result)["panel"]["temperature"][key] == value  # type: ignore[index]
+
+
+def test_negative_temperature_offsets_are_refused_for_now() -> None:
+    image = temperature_panel().image()
+    data = _document(image)
+    data["panel"]["temperature"]["offset_c"] = -1.5  # type: ignore[index]
+    with pytest.raises(ConfigError, match="negative offsets aren't checked yet"):
         compile_config(data, image)

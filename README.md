@@ -248,11 +248,16 @@ sorted, as System Builder does, and anything after them in the text section
 moves along unchanged. A gateway's text is never rewritten: its section
 holds more than names.
 
-A panel's temperature sensor is writable: `panel.temperature`'s
+A panel's temperature sensor is writable: `panel.temperature`'s `control`
+(bit 0 of `flags`), `respond` ("Respond to temperature requests", a flag in
+the panel's `temperature` channel record), `offset_c` ("Measured
+temperature offset", 0 to 12.7 °C; negative offsets are shown but can't be
+written until one has been checked against System Builder),
 `broadcast` (System Builder's "Broadcast temperature", bit 1 of `flags`),
 `min_trigger_s` and `max_trigger_s` (the shortest and longest time between
 reports) and `delta_c` (the change that triggers a report, in steps of
-0.1 °C). The other `flags` bits are shown for reference only.
+0.1 °C). The other `flags` bits are shown for reference only. The sensor's
+logical area, channel and join are the `temperature` record in `channels`.
 
 `channels` lists the device's logical channel records: what each feature
 or button acts on. Each record's `area`, logical `channel` and `join` are

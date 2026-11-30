@@ -15,8 +15,8 @@ Writable so far:
 - every device: channel records' area, logical channel and join; on
   panels, also their off preset;
 - panels: each button indicator's mode, option byte, preset, LED flags and
-  brightness levels; the temperature sensor's broadcast flag, trigger
-  times and delta;
+  brightness levels; the temperature sensor's control, broadcast and
+  respond flags, offset, trigger times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout and whether
   its actions are enabled, and the light
@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Final
 
 from .container import STAMP_ADDRESS, STAMP_EPOCH, container_pointers
 from .devices import (
+    CHANNEL_FLAGS_OFFSET,
     CHANNEL_JOIN_OFFSET,
     CHANNEL_RECORD,
     CHANNEL_SLOT,
@@ -41,10 +42,13 @@ from .devices import (
     LED_DISABLED,
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
+    NO_REQUESTS,
     PANEL_TEMPERATURE_SLOT,
     PRESET_DISABLED,
     SENSOR_SETTINGS_SLOT,
     TEMPERATURE_NO_BROADCAST,
+    TEMPERATURE_NO_CONTROL,
+    TEMPERATURE_RECORD,
     DeviceMemory,
     LightDetector,
     Panel,
@@ -202,7 +206,27 @@ def _put_panel_temperature(patch: _Patch, memory: Panel, original: Panel) -> Non
     if section is None or wanted is None or before is None or wanted == before:
         return
     base = section.address + 0x11
+    patch.bit(base, TEMPERATURE_NO_CONTROL, not wanted.control)
     patch.bit(base, TEMPERATURE_NO_BROADCAST, not wanted.broadcast)
+    if wanted.offset_tenths != before.offset_tenths:
+        if not 0 <= wanted.offset_tenths < 0x80:
+            msg = (
+                f"temperature offset: {wanted.offset_tenths / 10:g} °C: only "
+                "0 to 12.7 can be written (negative offsets aren't checked yet)"
+            )
+            raise EncodeError(msg)
+        patch.uint(section.address + 3, wanted.offset_tenths, 1, "temperature offset")
+    if wanted.respond != before.respond:
+        channels = original.sections.get(CHANNEL_SLOT)
+        if channels is None or wanted.respond is None:
+            msg = "temperature: the panel has no temperature channel record"
+            raise EncodeError(msg)
+        record = (
+            channels.address
+            + CHANNEL_RECORDS_OFFSET
+            + CHANNEL_RECORD * TEMPERATURE_RECORD
+        )
+        patch.bit(record + CHANNEL_FLAGS_OFFSET, NO_REQUESTS, not wanted.respond)
     patch.uint(base + 1, wanted.min_trigger_s, 2, "temperature minimum trigger")
     patch.uint(base + 3, wanted.max_trigger_s, 2, "temperature maximum trigger")
     patch.uint(base + 5, wanted.delta_tenths, 1, "temperature delta")

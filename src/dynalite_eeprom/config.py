@@ -34,6 +34,7 @@ from .devices import (
     LIGHTWASH_RECORD,
     PRESET_DISABLED,
     TEMPERATURE_NO_BROADCAST,
+    TEMPERATURE_NO_CONTROL,
     CascadeRecord,
     Channel,
     DeviceMemory,
@@ -105,8 +106,9 @@ button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and
 program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
-syntax, or a raw entry), panel temperature (broadcast, min_trigger_s,
-max_trigger_s, delta_c; flags follows broadcast),
+syntax, or a raw entry), panel temperature (control, broadcast, respond,
+offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
+follows control and broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 each set-up preset's enabled, timeout_s, on_motion and on_no_motion
 programs, and the light settings and each band's limits and actions (not
@@ -308,7 +310,10 @@ def _panel(memory: Panel, names: AreaNames | None) -> Data:
         "temperature": None
         if memory.temperature is None
         else {
+            "control": memory.temperature.control,
             "broadcast": memory.temperature.broadcast,
+            "respond": memory.temperature.respond,
+            "offset_c": memory.temperature.offset_tenths / 10,
             "flags": Hex(memory.temperature.flags),
             "min_trigger_s": memory.temperature.min_trigger_s,
             "max_trigger_s": memory.temperature.max_trigger_s,
@@ -913,10 +918,33 @@ def _apply_indicators(memory: Panel, data: Data) -> None:
         _edit_indicators(memory, original, panel["indicators"])
 
 
-def _apply_panel_temperature(memory: Panel, data: Data) -> None:
-    """Apply ``panel.temperature``: broadcast, trigger times and delta.
+def _tenths(data: object, key: str, where: str, default: int) -> int:
+    """Return a value given in degrees (such as 0.2) in tenths, checked."""
+    if isinstance(data, dict) and key not in data:
+        return default
+    value = _get(data, key, where)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        msg = f"{where}.{key}: expected a number of degrees, got {value!r}"
+        raise ConfigError(msg)
+    tenths = round(value * 10)
+    if abs(tenths - value * 10) > TENTH_TOLERANCE:
+        msg = f"{where}.{key}: must be a multiple of 0.1 °C, got {value!r}"
+        raise ConfigError(msg)
+    return tenths
 
-    ``flags`` is shown for reference; its bit 1 follows ``broadcast``.
+
+def _optional_bool(data: object, key: str, path: str, default: bool) -> bool:  # noqa: FBT001
+    """Return `key` as true or false, or `default` if the document leaves it out."""
+    if isinstance(data, dict) and key not in data:
+        return default
+    return _bool(data, key, path)
+
+
+def _apply_panel_temperature(memory: Panel, data: Data) -> None:
+    """Apply ``panel.temperature``: its flags, offset, trigger times and delta.
+
+    ``flags`` is shown for reference; bits 0 and 1 follow ``control`` and
+    ``broadcast``.
     """
     before = memory.temperature
     panel = _get(data, "panel", "")
@@ -926,23 +954,24 @@ def _apply_panel_temperature(memory: Panel, data: Data) -> None:
         return
     where = "panel.temperature"
     settings = panel["temperature"]
+    control = _optional_bool(settings, "control", where, before.control)
     broadcast = _bool(settings, "broadcast", where)
-    delta = _get(settings, "delta_c", where)
-    if isinstance(delta, bool) or not isinstance(delta, (int, float)):
-        msg = f"{where}.delta_c: expected a number of degrees, got {delta!r}"
-        raise ConfigError(msg)
-    tenths = round(delta * 10)
-    if abs(tenths - delta * 10) > TENTH_TOLERANCE:
-        msg = f"{where}.delta_c: must be a multiple of 0.1 °C, got {delta!r}"
-        raise ConfigError(msg)
-    flags = before.flags & ~TEMPERATURE_NO_BROADCAST
+    respond = before.respond
+    if before.respond is not None:
+        respond = _optional_bool(settings, "respond", where, before.respond)
+    flags = before.flags & ~(TEMPERATURE_NO_BROADCAST | TEMPERATURE_NO_CONTROL)
+    flags |= 0 if broadcast else TEMPERATURE_NO_BROADCAST
+    flags |= 0 if control else TEMPERATURE_NO_CONTROL
     memory.temperature = replace(
         before,
+        control=control,
         broadcast=broadcast,
-        flags=flags if broadcast else flags | TEMPERATURE_NO_BROADCAST,
+        respond=respond,
+        offset_tenths=_tenths(settings, "offset_c", where, before.offset_tenths),
+        flags=flags,
         min_trigger_s=_int(settings, "min_trigger_s", where),
         max_trigger_s=_int(settings, "max_trigger_s", where),
-        delta_tenths=tenths,
+        delta_tenths=_tenths(settings, "delta_c", where, before.delta_tenths),
     )
 
 
@@ -1269,11 +1298,14 @@ def _canonical_listeners(where: Data) -> None:
 def _canonical_temperature(temperature: Data) -> Data:
     temperature = dict(temperature)
     if isinstance(flags := temperature.get("flags"), int):
-        # Bit 1 is shown as `broadcast`.
-        temperature["flags"] = flags & ~TEMPERATURE_NO_BROADCAST
-    if isinstance(delta := temperature.get("delta_c"), float):
-        # Checked to be whole tenths when applied, so 0.1 + 0.2 is fine.
-        temperature["delta_c"] = round(delta, 1)
+        # Bits 0 and 1 are shown as `control` and `broadcast`.
+        temperature["flags"] = flags & ~(
+            TEMPERATURE_NO_BROADCAST | TEMPERATURE_NO_CONTROL
+        )
+    for key in ("delta_c", "offset_c"):
+        if isinstance(value := temperature.get(key), float):
+            # Checked to be whole tenths when applied, so 0.1 + 0.2 is fine.
+            temperature[key] = round(value, 1)
     return temperature
 
 

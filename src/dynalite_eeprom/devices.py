@@ -49,6 +49,14 @@ LIGHTWASH_RECORD: Final = 2
 """The logical channel record holding a panel's Lightwash area."""
 TEMPERATURE_NO_BROADCAST: Final = 0x02
 """Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
+TEMPERATURE_NO_CONTROL: Final = 0x01
+"""Temperature flags bit 0: set when the sensor's "Control" is disabled."""
+TEMPERATURE_RECORD: Final = 5
+"""The panel channel record holding the temperature sensor's address."""
+CHANNEL_FLAGS_OFFSET: Final = 4
+NO_REQUESTS: Final = 0x02
+"""Channel record +4 bit 1, on a panel's temperature record: set when
+"Respond to temperature requests" is disabled."""
 PRESET_DISABLED: Final = 0x01
 """Sensor preset flags bit 0: set when the preset's actions are disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
@@ -307,18 +315,25 @@ class DeviceMemory:
 class PanelTemperature:
     """An Antumbra panel's temperature sensor settings (slot 9, at +0x11).
 
-    ``FLAGS MIN16 MAX16 DELTA``. Matched against System Builder's
-    Temperature Sensor properties for two panels, and the reports one of
-    them broadcasts (never more than 900 s apart, on changes of about
-    0.2 °C). The logical area it reports for isn't placed.
+    ``FLAGS MIN16 MAX16 DELTA``, and the offset at +3. Matched against
+    System Builder's Temperature Sensor properties (controlled changes on
+    one panel, 2026-12-01), and the reports one panel broadcasts (never
+    more than 900 s apart, on changes of about 0.2 °C). Its logical area,
+    channel and join are channel record 5.
     """
 
+    control: bool
+    """"Control": flags bit 0 clear."""
     broadcast: bool
     """"Broadcast temperature": flags bit 1 clear."""
+    respond: bool | None
+    """"Respond to temperature requests": bit 1 of channel record 5's byte 4
+    clear. None if the panel has no record 5."""
+    offset_tenths: int
+    """"Measured temperature offset" in tenths of a °C (+3; 1.5 °C = 0x0F).
+    Read as signed; only a positive offset has been seen."""
     flags: int
-    """0xFE (broadcast disabled) or 0xFC (enabled) at the test site. Control
-    and "Respond to temperature requests" were enabled on both panels
-    checked, so their bits aren't known."""
+    """0xFE (broadcast disabled) or 0xFC (enabled) at the test site."""
     min_trigger_s: int
     max_trigger_s: int
     delta_tenths: int
@@ -727,10 +742,21 @@ def button_records(memory: Panel) -> dict[int, tuple[int, int]] | None:
     return records
 
 
-def _read_panel_temperature(image: Image, section: Section) -> PanelTemperature:
+def _read_panel_temperature(
+    image: Image, section: Section, channels: list[Channel]
+) -> PanelTemperature:
     raw = image.read(section.address + 0x11, 6)
+    record = (
+        channels[TEMPERATURE_RECORD] if len(channels) > TEMPERATURE_RECORD else None
+    )
+    offset = image.u8(section.address + 3)
     return PanelTemperature(
+        control=not raw[0] & TEMPERATURE_NO_CONTROL,
         broadcast=not raw[0] & TEMPERATURE_NO_BROADCAST,
+        respond=None
+        if record is None
+        else not record.raw[CHANNEL_FLAGS_OFFSET] & NO_REQUESTS,
+        offset_tenths=offset - 0x100 if offset & 0x80 else offset,
         flags=raw[0],
         min_trigger_s=int.from_bytes(raw[1:3]),
         max_trigger_s=int.from_bytes(raw[3:5]),
@@ -757,7 +783,9 @@ def _decode_panel(image: Image, memory: Panel) -> None:
     if (temperature := sections.get(PANEL_TEMPERATURE_SLOT)) is not None:
 
         def read_temperature() -> None:
-            memory.temperature = _read_panel_temperature(image, temperature)
+            memory.temperature = _read_panel_temperature(
+                image, temperature, memory.channels
+            )
 
         _attempt(memory, "temperature", read_temperature)
     if (section := sections.get(BUTTON_SLOT)) is not None:

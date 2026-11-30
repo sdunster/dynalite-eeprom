@@ -13,6 +13,7 @@ from .devices import (
     LightDetector,
     Listener,
     Panel,
+    PanelTemperature,
     RelayController,
     Sensor,
     Task,
@@ -240,6 +241,21 @@ def _tasks(tasks: Sequence[Task], channels: Sequence[Channel]) -> list[str]:
     return lines
 
 
+def _temperature(temperature: PanelTemperature) -> str:
+    state = "on" if temperature.broadcast else "off"
+    if not temperature.control:
+        state += ", control disabled"
+    if temperature.respond is False:
+        state += ", not answering requests"
+    if temperature.offset_tenths:
+        state += f", offset {temperature.offset_tenths / 10:+g} °C"
+    return (
+        f"temperature: broadcast {state}, every {temperature.min_trigger_s}-"
+        f"{temperature.max_trigger_s} s on a change of "
+        f"{temperature.delta_tenths / 10:g} °C (flags 0x{temperature.flags:02x})"
+    )
+
+
 def _panel(memory: Panel) -> list[str]:
     lines = []
     for button in memory.buttons:
@@ -262,12 +278,7 @@ def _panel(memory: Panel) -> list[str]:
     if memory.proximity_timeout_s is not None:
         lines.append(f"proximity timeout: {memory.proximity_timeout_s} s")
     if (temperature := memory.temperature) is not None:
-        state = "on" if temperature.broadcast else "off"
-        lines.append(
-            f"temperature: broadcast {state}, every {temperature.min_trigger_s}-"
-            f"{temperature.max_trigger_s} s on a change of "
-            f"{temperature.delta_tenths / 10:g} °C (flags 0x{temperature.flags:02x})"
-        )
+        lines.append(_temperature(temperature))
     return lines + _tasks(memory.tasks, memory.channels) + _listeners(memory.listeners)
 
 

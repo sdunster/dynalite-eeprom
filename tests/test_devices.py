@@ -498,3 +498,10 @@ def test_sensor_ir_start_up_and_day_rhythms() -> None:
     plain = decode(sensor().image())
     assert isinstance(plain, Sensor)
     assert (plain.startup_preset, plain.ir, plain.day_rhythm_areas) == (None, None, [])
+
+
+def test_panel_temperature_offset_is_signed() -> None:
+    memory = decode(temperature_panel().put(0x0E33, b"\xf1").image())
+    assert isinstance(memory, Panel)
+    assert memory.temperature is not None
+    assert memory.temperature.offset_tenths == -15
