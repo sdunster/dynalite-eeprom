@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
@@ -11,12 +12,14 @@ import yaml
 
 from dynalite_eeprom import (
     Change,
+    EncodeError,
     Image,
     Panel,
     RelayController,
     Sensor,
     changes,
     decode,
+    encode,
 )
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, run
 from dynalite_eeprom.config import (
@@ -36,6 +39,7 @@ from dynalite_eeprom.site import AreaName
 from .builder import DATA, END, MemoryBuilder, recall
 from .test_devices import (
     PACKET,
+    TEMPERATURE,
     cascading_panel,
     ir_sensor,
     panel,
@@ -1731,3 +1735,183 @@ def test_export_sensor_metrics() -> None:
     data["sensor"]["metrics"] = []  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"sensor\.metrics"):
         compile_config(data, image)
+
+
+# Edge cases of the 0.5.0 settings: left-out keys, bad values, devices
+# without the parts a setting lives in.
+
+
+def test_settings_left_out_inside_their_blocks_stay_as_they_are() -> None:
+    image = _light_sensor(1).image()
+    data = _document(image)
+    light = data["sensor"]["light"]  # type: ignore[index]
+    del light["day_rhythm_curve"], light["offset_rows"][0]["max_offset_pct"]
+    del light["closed_loop_presets"][0]["min_level_pct"]
+    assert compile_config(data, image).data == image.data
+    del light["offset_rows"], light["closed_loop_presets"]
+    assert compile_config(data, image).data == image.data
+    panel_image = _features_panel().image()
+    data = _document(panel_image)
+    del data["panel"]["lightwash_area"]  # type: ignore[attr-defined]
+    del data["channels"]
+    for button in _buttons(data):
+        del button["enable_when_panel_disabled"]
+    assert compile_config(data, panel_image).data == panel_image.data
+    data = _document(ir_sensor().image())
+    del data["sensor"]["ir"]["ramp_down_level"], data["sensor"]["ir"]["rc5_group"]  # type: ignore[index]
+    del data["sensor"]["ir"]["preset_fade_s"]  # type: ignore[index]
+    assert compile_config(data, ir_sensor().image()).data == ir_sensor().image().data
+    data = _document(temperature_panel().image())
+    del data["panel"]["temperature"]["delta_c"]  # type: ignore[index]
+    data["panel"]["temperature"]["flags"] = "0xfc"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="flags"):
+        compile_config(data, temperature_panel().image())
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda d: d["closed_loop_presets"][0].update(min_level_pct=101),
+            "isn't from 0",
+        ),
+        (lambda d: d.update(day_rhythm_curve=0), "expected null or 1-255"),
+        (lambda d: d.update(dead_zone_lux=125), "multiple of 10 lux"),
+    ],
+)
+def test_bad_light_settings_are_refused(
+    edit: Callable[[Data], None], message: str
+) -> None:
+    image = _light_sensor(1).image()
+    data = _document(image)
+    edit(data["sensor"]["light"])  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
+        compile_config(data, image)
+
+
+def test_light_settings_edge_values() -> None:
+    image = _light_sensor(1).image()
+    data = _document(image)
+    light = data["sensor"]["light"]  # type: ignore[index]
+    light["day_rhythm_curve"] = None  # already none: unchanged
+    light["offset_rows"][0]["max_offset_pct"] = 0  # the sign stays
+    light["closed_loop_presets"][0]["max_level_pct"] = 50
+    result = compile_config(data, image)
+    assert changes(image, result) == [
+        Change(0x062A, b"\x00"),
+        Change(0x0632, b"\x7f"),
+    ]
+    data = _document(result)
+    data["sensor"]["light"]["closed_loop_presets"][0]["max_level_pct"] = 100  # type: ignore[index]
+    assert changes(image, compile_config(data, result)) == [Change(0x062A, b"\x00")]
+
+
+def test_bad_values_elsewhere_are_refused() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    data["panel"]["indicators"][0]["fade_s"] = "slow"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="expected a number of seconds"):
+        compile_config(data, image)
+    image = _features_panel().image()
+    data = _document(image)
+    data["panel"]["lightwash_area"] = "pantry"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="lightwash_area: expected a whole number"):
+        compile_config(data, image)
+    data = _document(image)
+    data["channels"].append({"index": 14, "area": 9})  # type: ignore[attr-defined]
+    # A button's record (shown under the button): not a `channels` entry.
+    with pytest.raises(ConfigError, match=r"can't write these \(yet\): channels"):
+        compile_config(data, image)
+    data = _document(image)
+    _buttons(data)[0]["function"]["dynet_mute"] = "yes"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="dynet_mute 'yes' isn't true or false"):
+        compile_config(data, image)
+    data = _document(image)
+    _buttons(data)[0]["function"]["join"] = 300  # type: ignore[index]
+    with pytest.raises(ConfigError, match="join 300 isn't a number from 0 to 255"):
+        compile_config(data, image)
+
+
+def test_settings_without_a_channel_section() -> None:
+    builder = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000)
+    builder.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
+    image = builder.image()
+    data = _document(image)
+    assert "area_link_optional_opcodes" not in data["settings"]  # type: ignore[operator]
+    data["settings"]["default_dynet2"] = False  # type: ignore[index]
+    assert compile_config(data, image).data == image.data
+    assert (
+        "comms: area zero transmit off, default to DyNet2 off"
+        in render(decode(image)).splitlines()
+    )
+
+
+def test_render_panel_settings_and_temperature() -> None:
+    builder = _settings_panel()
+    body = bytes.fromhex("0f" + "ff" * 12 + "01 fd 00 1e 03 84 02 ff")
+    builder.section(0x0E30, 0x02, body, slot=9, size=0x20)
+    builder.put(0x90 + 0x1C + 14 * 5 + 4, b"\xff")
+    lines = render(decode(builder.image())).splitlines()
+    assert "start-up preset: previous" in lines
+    assert "start delay: 1 s" in lines
+    assert (
+        "comms: area zero transmit off, default to DyNet2 off, area link for "
+        "optional opcodes on"
+    ) in lines
+    assert any(
+        "control disabled, not answering requests, offset +1.5 °C" in line
+        for line in lines
+    )
+
+
+def test_encode_refuses_settings_a_panel_has_no_place_for() -> None:
+    image = _paired_panel().image()
+    for name, value in (("proximity_timeout_s", 5), ("lightwash", True)):
+        memory = decode(image)
+        assert isinstance(memory, Panel)
+        setattr(memory, name, value)
+        with pytest.raises(EncodeError, match="the panel has no"):
+            encode(memory, image)
+    builder = MemoryBuilder().section(0x0E30, 0x02, TEMPERATURE, slot=9, size=0x20)
+    image = builder.image()
+    memory = decode(image)
+    assert isinstance(memory, Panel)
+    assert memory.temperature is not None
+    assert memory.temperature.respond is None
+    memory.temperature = replace(memory.temperature, respond=False)
+    with pytest.raises(EncodeError, match="no temperature channel record"):
+        encode(memory, image)
+
+
+def test_more_left_out_and_missing_parts() -> None:
+    image = temperature_panel().image()
+    data = _document(image)
+    temperature = data["panel"]["temperature"]  # type: ignore[index]
+    del temperature["control"], temperature["respond"]
+    assert compile_config(data, image).data == image.data
+    data["panel"] = None  # the panel's settings are required
+    with pytest.raises(ConfigError, match="panel"):
+        compile_config(data, image)
+    bare = MemoryBuilder().section(0x0E30, 0x02, TEMPERATURE, slot=9, size=0x20)
+    image = bare.image()
+    data = _document(image)
+    assert data["panel"]["temperature"]["respond"] is None  # type: ignore[index]
+    assert compile_config(data, image).data == image.data
+
+
+def test_relay_controller_settings_and_channels() -> None:
+    builder = MemoryBuilder(device_code=0x4C, model_id=949, size=0x8000)
+    builder.channels([(1, n) for n in range(13)])
+    blank_delay = bytearray(SETTINGS)
+    blank_delay[7:10] = b"\xff\xff\xff"
+    builder.section(0x50, DATA, bytes(blank_delay), slot=1, size=0x33)
+    image = builder.image()
+    data = _document(image)
+    assert data["settings"]["start_delay_s"] is None  # type: ignore[index]
+    assert "startup_preset" not in data["settings"]  # type: ignore[operator]
+    assert data["channels"] == [  # the record after the 12 outputs: no role
+        {"index": 12, "area": 1, "channel": 12, "join": 0xFF}
+    ]
+    assert not any(
+        line.startswith("start delay") for line in render(decode(image)).splitlines()
+    )

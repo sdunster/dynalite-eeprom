@@ -1408,10 +1408,10 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
     if isinstance(memory, RelayController):
         _apply_relay_controller(memory, data)
     if isinstance(memory, Panel):
+        _apply_panel_features(memory, data)
         _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
         _apply_panel_temperature(memory, data)
-        _apply_panel_features(memory, data)
 
 
 ENABLED_WHEN_DISABLED: Final = 0x02

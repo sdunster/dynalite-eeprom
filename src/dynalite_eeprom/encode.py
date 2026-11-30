@@ -525,8 +525,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     patch = _Patch(image)
     if memory.stamp != original.stamp:
         _put_stamp(patch, memory.stamp)
-    if type(original) is type(memory):
-        _put_channels(patch, memory, original)
+    _put_channels(patch, memory, original)
     _put_settings(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)
