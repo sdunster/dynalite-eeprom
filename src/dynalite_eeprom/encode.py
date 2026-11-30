@@ -374,12 +374,13 @@ def _put_sensor_presets(
 ) -> None:
     for index, (preset, original) in enumerate(zip(presets, originals, strict=False)):
         record = base + 0x20 + 7 * index
+        if original.blank and preset.enabled:
+            # Set it up: its flags and timeout; the linker adds its programs.
+            timeout = NO_POINTER if preset.timeout_s is None else preset.timeout_s
+            patch.uint(record, preset.flags, 1, f"preset {original.preset} flags")
+            patch.uint(record + 1, timeout, 2, "preset timeout")
+            continue
         if preset.enabled != original.enabled:
-            if original.blank:
-                msg = (
-                    f"preset {original.preset} was never set up, so it can't be enabled"
-                )
-                raise EncodeError(msg)
             patch.bit(record, PRESET_DISABLED, not preset.enabled)
         if preset.timeout_s == original.timeout_s:
             continue  # leave a disabled preset's blank bytes alone

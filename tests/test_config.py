@@ -9,7 +9,15 @@ from typing import TYPE_CHECKING, Final
 import pytest
 import yaml
 
-from dynalite_eeprom import Change, Image, Panel, RelayController, changes, decode
+from dynalite_eeprom import (
+    Change,
+    Image,
+    Panel,
+    RelayController,
+    Sensor,
+    changes,
+    decode,
+)
 from dynalite_eeprom.cli import EXIT_ERROR, EXIT_OK, run
 from dynalite_eeprom.config import (
     ConfigError,
@@ -1259,12 +1267,34 @@ def test_compile_disables_and_enables_a_sensor_preset() -> None:
     assert compile_config(again, disabled).data == image.data
 
 
-def test_compile_refuses_enabling_a_blank_sensor_preset() -> None:
+def test_compile_sets_up_a_never_used_sensor_preset() -> None:
+    """As System Builder set up the pantry sensor's preset 1 (2026-12-01 08:01)."""
     image = sensor().image()
     data = _document(image)
-    data["sensor"]["presets"][0]["enabled"] = True  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"presets\[0\].enabled: .*never set up"):
+    presets = data["sensor"]["presets"]  # type: ignore[index]
+    presets[0] = {"preset": 1, "enabled": True}
+    with pytest.raises(ConfigError, match=r"presets\[0\].timeout_s: missing"):
         compile_config(data, image)
+    presets[0].update(
+        timeout_s=45,
+        on_motion=["RecallPreset(LC=0, P=6, F=3)", "Null"],
+        on_no_motion=None,
+    )
+    result = compile_config(data, image)
+    memory = decode(result)
+    assert isinstance(memory, Sensor)
+    first = memory.presets[0]
+    assert (first.enabled, first.flags, first.timeout_s) == (True, 0xFE, 45)
+    settings = memory.sections[SENSOR_SETTINGS_SLOT].address
+    record = result.data[settings + 0x20 : settings + 0x27]
+    assert record[:3] == b"\xfe\x00\x2d"
+    assert record[5:] == b"\xff\xff"  # no action on no motion
+    program = int.from_bytes(record[3:5])
+    assert result.data[program : program + 13] == bytes.fromhex(
+        "1d ff 70 00 00 70 00 06 70 00 01 2c 00"
+    )
+    shown = _document(result)["sensor"]["presets"][0]  # type: ignore[index]
+    assert shown["on_motion"][0].startswith("RecallPreset(LC=0, P=6, F=3)")
 
 
 def test_compile_leaves_settings_the_document_leaves_out() -> None:

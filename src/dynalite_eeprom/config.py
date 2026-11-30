@@ -124,12 +124,11 @@ offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
 follows control and broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 day_rhythm_areas, ir preset_fade_s, ramp_down_level (as a byte when
-changed) and rc5_group, each set-up preset's enabled, timeout_s,
-on_motion and on_no_motion
+changed) and rc5_group, each preset's enabled (a never-used one is set
+up when enabled), timeout_s, on_motion and on_no_motion
 programs, and the light settings (reporting, measurement, closed-loop
 settings, offset rows and closed_loop_presets) and each band's limits and
-actions (not the number of presets, closed-loop presets or bands, or
-enabling a preset that was never set up). Everything
+actions (not the number of presets, closed-loop presets or bands). Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
 bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
@@ -720,6 +719,11 @@ def _bool(data: object, key: str, path: str) -> bool:
     return value
 
 
+SET_UP_FLAGS: Final = 0xFE
+"""The flags System Builder gives a preset it sets up with no on-motion delay
+(the pantry sensor's preset 1, 2026-12-01)."""
+
+
 def _apply_presets(
     presets: list[SensorPreset], data: object, path: str
 ) -> list[SensorPreset]:
@@ -729,19 +733,17 @@ def _apply_presets(
     for index, (preset, item) in enumerate(zip(presets, data, strict=True)):
         where = f"{path}[{index}]"
         enabled = _bool(item, "enabled", where)
-        if preset.blank:
-            if enabled:
-                msg = (
-                    f"{where}.enabled: preset {preset.preset} was never set up; "
-                    "set it up in System Builder first"
-                )
-                raise ConfigError(msg)
+        if preset.blank and not enabled:
             result.append(preset)  # nothing else to write in a blank preset
             continue
+        flags = preset.flags & ~PRESET_DISABLED
+        if preset.blank:
+            # Setting it up, as System Builder does: flags 0xFE ("no delay")
+            # unless given, the timeout, and programs (laid out when linked).
+            flags = _optional_int(item, "flags", where, SET_UP_FLAGS) & ~PRESET_DISABLED
         timeout: int | None = None
         if _get(item, "timeout_s", where) != GLOBAL:
             timeout = _int(item, "timeout_s", where)
-        flags = preset.flags & ~PRESET_DISABLED
         result.append(
             replace(
                 preset,
@@ -1479,7 +1481,7 @@ def _preset_programs(
     result: list[tuple[list[str] | None, list[str] | None]] = []
     for index, (preset, item) in enumerate(zip(memory.presets, presets, strict=True)):
         where = f"sensor.presets[{index}]"
-        if preset.blank:
+        if preset.blank and not preset.enabled:
             result.append((None, None))  # a blank preset shows no programs
             continue
         result.append(

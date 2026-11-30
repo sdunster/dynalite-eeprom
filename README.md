@@ -322,8 +322,10 @@ program changes.
 A preset's `enabled` is writable too, as System Builder's "disable
 actions": one bit in the preset's flags, with its timeout and programs
 kept, so enabling it again restores what it did. A preset that was never
-set up (its record blank, shown as just `enabled: false`) can't be enabled
-here, and the number of presets and bands can't be changed.
+set up (its record blank, shown as just `enabled: false`) is set up by
+giving it `enabled: true`, a `timeout_s` and its programs, as System
+Builder does (`flags` 0xfe, "no delay", unless given). The number of
+presets and bands can't be changed.
 
 A panel's listeners start or stop a task when a matching message arrives.
 They're written in System Builder's syntax, `{task: 1, listen: 'Start(A=241,
