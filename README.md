@@ -255,13 +255,18 @@ Relay controllers' outputs are writable: each output's `area` and logical
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
 names are the `A<area>` keys in `text`.
 
-Sensor programs are writable: each enabled preset's `on_motion` and
+Sensor programs are writable: each set-up preset's `on_motion` and
 `on_no_motion`, and each light band's `actions` (`null` for no action).
 System Builder packs them straight after the preset (or band) records, in
 order, and the section ends at the last program byte; every sensor at the
 test site relinks to the same bytes. A sensor is only relinked when a
-program changes. The number of presets and bands, and whether a preset is
-enabled, can't be changed yet.
+program changes.
+
+A preset's `enabled` is writable too, as System Builder's "disable
+actions": one bit in the preset's flags, with its timeout and programs
+kept, so enabling it again restores what it did. A preset that was never
+set up (its record blank, shown as just `enabled: false`) can't be enabled
+here, and the number of presets and bands can't be changed.
 
 A panel's listeners start or stop a task when a matching message arrives.
 They're written in System Builder's syntax, `{task: 1, listen: 'Start(A=241,
@@ -309,7 +314,8 @@ buttons (through the YAML configuration); panel indicators' mode, option
 byte, preset, LED flags and brightness levels; the panel temperature
 sensor's broadcast flag, trigger times and delta; and on sensors
 the motion LED, the no-motion timeouts (global and per preset), the action
-delay, the resend inhibit period, and the light detector's settings and band
+delay, the resend inhibit period, whether each preset's actions are enabled,
+and the light detector's settings and band
 limits (sensor programs are laid out by `link_sensor_presets` and
 `link_light_bands`, through the YAML configuration). Unchanged memory encodes to the
 identical bytes for every device at the test site.

@@ -18,7 +18,8 @@ Writable so far:
   brightness levels; the temperature sensor's broadcast flag, trigger
   times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
-  the resend inhibit period, each preset's no-motion timeout, and the light
+  the resend inhibit period, each preset's no-motion timeout and whether
+  its actions are enabled, and the light
   detector's settings and band limits (not the number of bands or their
   actions).
 """
@@ -40,6 +41,7 @@ from .devices import (
     LIGHT_DETECTOR_SLOT,
     MOTION_LED_BIT,
     PANEL_TEMPERATURE_SLOT,
+    PRESET_DISABLED,
     SENSOR_SETTINGS_SLOT,
     TEMPERATURE_NO_BROADCAST,
     DeviceMemory,
@@ -242,13 +244,21 @@ def _put_sensor_presets(
     originals: list[SensorPreset],
 ) -> None:
     for index, (preset, original) in enumerate(zip(presets, originals, strict=False)):
+        record = base + 0x20 + 7 * index
+        if preset.enabled != original.enabled:
+            if original.blank:
+                msg = (
+                    f"preset {original.preset} was never set up, so it can't be enabled"
+                )
+                raise EncodeError(msg)
+            patch.bit(record, PRESET_DISABLED, not preset.enabled)
         if preset.timeout_s == original.timeout_s:
             continue  # leave a disabled preset's blank bytes alone
         timeout = NO_POINTER if preset.timeout_s is None else preset.timeout_s
         if timeout == NO_POINTER and preset.timeout_s is not None:
             msg = f"preset {index + 1} timeout: 0xFFFF means the global timeout"
             raise EncodeError(msg)
-        patch.uint(base + 0x20 + 7 * index + 1, timeout, 2, "preset timeout")
+        patch.uint(record + 1, timeout, 2, "preset timeout")
 
 
 def _put_light_detector(

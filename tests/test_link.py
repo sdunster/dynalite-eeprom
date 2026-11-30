@@ -421,7 +421,7 @@ def test_band_actions_relink() -> None:
         (lambda p: p.__setitem__(1, (None,)), "preset 2: expected 2 programs"),
         (
             lambda p: p.__setitem__(0, (["Null"], None)),
-            "preset 1 is disabled, so it can't have programs",
+            "preset 1 was never set up, so it can't have programs",
         ),
         (lambda p: p.__setitem__(1, (["Bogus"], None)), "preset 2: instruction 1"),
         (

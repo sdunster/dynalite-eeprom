@@ -297,12 +297,14 @@ def _sensor(memory: Sensor) -> list[str]:
     if memory.light is not None:
         lines += _light(memory.light, memory.channels)
     for preset in memory.presets:
-        if not preset.enabled:
+        if preset.blank:
             lines.append(f"preset {preset.preset}: disabled")
             continue
         timeout = "global" if preset.timeout_s is None else f"{preset.timeout_s} s"
+        state = "" if preset.enabled else " (actions disabled)"
         lines.append(
             f"preset {preset.preset}: flags 0x{preset.flags:02x}, timeout {timeout}"
+            f"{state}"
         )
         for name, program in (
             ("on motion", preset.on_motion),

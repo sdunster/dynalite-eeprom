@@ -28,6 +28,7 @@ import yaml
 from .devices import (
     CASCADE_FLAGS,
     LIGHTWASH_RECORD,
+    PRESET_DISABLED,
     TEMPERATURE_NO_BROADCAST,
     CascadeRecord,
     DeviceMemory,
@@ -97,9 +98,9 @@ program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
 syntax, or a raw entry), panel temperature (broadcast, min_trigger_s,
 max_trigger_s, delta_c; flags follows broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
-each enabled preset's timeout_s, on_motion and on_no_motion programs, and
-the light settings and each band's limits and actions (not the number of
-presets or bands, or whether a preset is enabled). Everything
+each set-up preset's enabled, timeout_s, on_motion and on_no_motion
+programs, and the light settings and each band's limits and actions (not
+the number of presets or bands, or enabling a preset that was never set up). Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
 bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
@@ -309,11 +310,11 @@ def _panel(memory: Panel, names: AreaNames | None) -> Data:
 def _sensor_preset(
     preset: SensorPreset, channels: Sequence[Channel], names: AreaNames | None
 ) -> Data:
-    if not preset.enabled:
+    if preset.blank:
         return {"preset": preset.preset, "enabled": False}
     return {
         "preset": preset.preset,
-        "enabled": True,
+        "enabled": preset.enabled,
         "flags": Hex(preset.flags),
         "timeout_s": GLOBAL if preset.timeout_s is None else preset.timeout_s,
         "on_motion": _program(preset.on_motion, channels, names),
@@ -548,14 +549,29 @@ def _apply_presets(
         return presets  # adding or removing presets is refused when compared
     result = []
     for index, (preset, item) in enumerate(zip(presets, data, strict=True)):
-        if not preset.enabled:
-            result.append(preset)  # nothing writable in a disabled preset
-            continue
         where = f"{path}[{index}]"
+        enabled = _bool(item, "enabled", where)
+        if preset.blank:
+            if enabled:
+                msg = (
+                    f"{where}.enabled: preset {preset.preset} was never set up; "
+                    "set it up in System Builder first"
+                )
+                raise ConfigError(msg)
+            result.append(preset)  # nothing else to write in a blank preset
+            continue
         timeout: int | None = None
         if _get(item, "timeout_s", where) != GLOBAL:
             timeout = _int(item, "timeout_s", where)
-        result.append(replace(preset, timeout_s=timeout))
+        flags = preset.flags & ~PRESET_DISABLED
+        result.append(
+            replace(
+                preset,
+                enabled=enabled,
+                flags=flags if enabled else flags | PRESET_DISABLED,
+                timeout_s=timeout,
+            )
+        )
     return result
 
 
@@ -973,8 +989,8 @@ def _preset_programs(
     result: list[tuple[list[str] | None, list[str] | None]] = []
     for index, (preset, item) in enumerate(zip(memory.presets, presets, strict=True)):
         where = f"sensor.presets[{index}]"
-        if not preset.enabled:
-            result.append((None, None))  # a disabled preset shows no programs
+        if preset.blank:
+            result.append((None, None))  # a blank preset shows no programs
             continue
         result.append(
             (
@@ -1145,15 +1161,20 @@ def _canonical_tasks(tasks: list[Data]) -> list[Data]:
     ]
 
 
+def _canonical_preset_value(key: str, value: object) -> object:
+    if key in {"on_motion", "on_no_motion"}:
+        return _assembled(value)  # type: ignore[arg-type]
+    if key == "flags" and isinstance(value, int):
+        return value & ~PRESET_DISABLED  # bit 0 is shown as `enabled`
+    return value
+
+
 def _canonical_sensor(sensor: Data) -> Data:
     """Return the sensor with its programs as assembled bytes, for comparing."""
     # Only called on documents that have compiled, so they're well formed.
     sensor = dict(sensor)
     sensor["presets"] = [
-        {
-            k: (_assembled(v) if k in {"on_motion", "on_no_motion"} else v)
-            for k, v in preset.items()
-        }
+        {k: _canonical_preset_value(k, v) for k, v in preset.items()}
         for preset in sensor["presets"]  # type: ignore[attr-defined]
     ]
     light = sensor.get("light")

@@ -615,7 +615,8 @@ def link_sensor_presets(image: Image, presets: Sequence[Programs]) -> Image:
     for no action. System Builder packs them straight after the preset
     records, in preset order and on motion first, and the settings section
     ends at the last program byte: every sensor at the test site follows
-    this. A disabled preset can't have programs.
+    this. A preset that was never set up (its record blank) can't have
+    programs; one whose actions are disabled keeps them.
     """
     memory = _sensor(image)
     section = memory.sections.get(SENSOR_SETTINGS_SLOT)
@@ -623,8 +624,8 @@ def link_sensor_presets(image: Image, presets: Sequence[Programs]) -> Image:
         msg = "the sensor has no settings section"
         raise LinkError(msg)
     for preset, slots in zip(memory.presets, presets, strict=False):
-        if not preset.enabled and any(lines is not None for lines in slots):
-            msg = f"preset {preset.preset} is disabled, so it can't have programs"
+        if preset.blank and any(lines is not None for lines in slots):
+            msg = f"preset {preset.preset} was never set up, so it can't have programs"
             raise LinkError(msg)
     table = _Records(
         section=section,

@@ -20,7 +20,7 @@ from dynalite_eeprom.config import (
     load,
     to_config,
 )
-from dynalite_eeprom.devices import button_records
+from dynalite_eeprom.devices import SENSOR_SETTINGS_SLOT, button_records
 from dynalite_eeprom.functions import expand
 from dynalite_eeprom.site import AreaName
 
@@ -1230,4 +1230,29 @@ def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
     }
     sensor_data["ir"]["preset_fade_s"] = 3.0
     with pytest.raises(ConfigError, match=r"sensor.ir.preset_fade_s"):
+        compile_config(data, image)
+
+
+def test_compile_disables_and_enables_a_sensor_preset() -> None:
+    """System Builder's "disable actions" sets flags bit 0 and keeps the rest."""
+    image = sensor().image()
+    data = _document(image)
+    data["sensor"]["presets"][3]["enabled"] = False  # type: ignore[index]
+    disabled = compile_config(data, image)
+    settings = decode(image).sections[SENSOR_SETTINGS_SLOT].address
+    assert changes(image, disabled) == [Change(settings + 0x20 + 7 * 3, b"\xef")]
+    shown = _document(disabled)["sensor"]["presets"][3]  # type: ignore[index]
+    assert shown["enabled"] is False
+    assert shown["flags"] == 0xEF
+    assert shown["on_motion"] == data["sensor"]["presets"][3]["on_motion"]  # type: ignore[index]
+    again = _document(disabled)
+    again["sensor"]["presets"][3]["enabled"] = True  # type: ignore[index]
+    assert compile_config(again, disabled).data == image.data
+
+
+def test_compile_refuses_enabling_a_blank_sensor_preset() -> None:
+    image = sensor().image()
+    data = _document(image)
+    data["sensor"]["presets"][0]["enabled"] = True  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"presets\[0\].enabled: .*never set up"):
         compile_config(data, image)

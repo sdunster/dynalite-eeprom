@@ -48,6 +48,8 @@ LIGHTWASH_DISABLED: Final = 0x01
 LIGHTWASH_RECORD: Final = 2
 """The logical channel record holding a panel's Lightwash area."""
 TEMPERATURE_NO_BROADCAST: Final = 0x02
+PRESET_DISABLED: Final = 0x01
+"""Sensor preset flags bit 0: set when the preset's actions are disabled."""
 """Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
 SENSOR_IR_SLOT: Final = 6
@@ -334,16 +336,24 @@ class SensorPreset:
     preset: int
     """Numbered from 1."""
     enabled: bool
-    """Bit 0 of the flags clear. 0xFF (disabled) leaves the rest blank."""
+    """Bit 0 of the flags clear. System Builder's "disable actions" sets
+    only that bit, keeping the timeout and programs (0xEE to 0xEF on one
+    sensor, 2026-12-01)."""
     flags: int
-    """Seen: 0xFF disabled, 0xFE enabled, 0xEE enabled with the on-motion
-    delay "Resend inhibit period" (so bit 4 clear may select it)."""
+    """Seen: 0xFF never set up (the whole record blank), 0xFE enabled, 0xEE
+    enabled with the on-motion delay "Resend inhibit period" (so bit 4
+    clear may select it), 0xEF that one with its actions disabled."""
     timeout_s: int | None
     """This preset's no-motion timeout, or None to use the sensor's global
     timeout (stored as 0xFFFF)."""
     on_motion: list[Instruction] | None
     on_no_motion: list[Instruction] | None
     raw: bytes
+
+    @property
+    def blank(self) -> bool:
+        """Whether the preset was never set up (its record is all 0xFF)."""
+        return self.raw == bytes([BLANK]) * len(self.raw)
 
 
 @dataclass(frozen=True, slots=True)
@@ -805,7 +815,7 @@ def _read_sensor_presets(image: Image, settings: Section) -> list[SensorPreset]:
         presets.append(
             SensorPreset(
                 preset=index + 1,
-                enabled=not raw[0] & 1,
+                enabled=not raw[0] & PRESET_DISABLED,
                 flags=raw[0],
                 timeout_s=None if timeout == NO_POINTER else timeout,
                 on_motion=_program_at(image, int.from_bytes(raw[3:5]), settings.end),
