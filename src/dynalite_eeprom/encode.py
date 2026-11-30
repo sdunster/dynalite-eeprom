@@ -14,6 +14,8 @@ Writable so far:
 - every device: the programming stamp;
 - every device: channel records' area, logical channel and join; on
   panels, also their off preset;
+- panels: the start-up preset, area zero transmit, default to DyNet2 and
+  area link for optional opcodes; sensors: the start-up preset;
 - panels: each button indicator's mode, option byte, preset, LED flags and
   brightness levels; the temperature sensor's control, broadcast and
   respond flags, offset, trigger times and delta;
@@ -31,11 +33,15 @@ from typing import TYPE_CHECKING, Final
 
 from .container import STAMP_ADDRESS, STAMP_EPOCH, container_pointers
 from .devices import (
+    AREA_LINK,
+    AREA_ZERO_TRANSMIT,
     CHANNEL_FLAGS_OFFSET,
     CHANNEL_JOIN_OFFSET,
     CHANNEL_RECORD,
     CHANNEL_SLOT,
     CLOSED_LOOP_UNIT_MS,
+    DEVICE_SETTINGS_SLOT,
+    DYNET1_DEFAULT,
     INDICATOR_LIGHTS,
     INDICATOR_RECORD,
     INDICATOR_SLOT,
@@ -46,6 +52,7 @@ from .devices import (
     PANEL_TEMPERATURE_SLOT,
     PRESET_DISABLED,
     SENSOR_SETTINGS_SLOT,
+    STARTUP_SLOT,
     TEMPERATURE_NO_BROADCAST,
     TEMPERATURE_NO_CONTROL,
     TEMPERATURE_RECORD,
@@ -198,6 +205,44 @@ def _put_indicators(
                 raise EncodeError(msg)
             value = _indicator_preset(indicator.preset, what)
             patch.put(at + 6, bytes((value, value)))
+
+
+SETTINGS_WRITABLE: Final[dict[type, frozenset[str]]] = {
+    Panel: frozenset(
+        {"area_zero_transmit", "default_dynet2", "area_link", "startup_preset"}
+    ),
+    Sensor: frozenset({"startup_preset"}),
+}
+"""Device settings that have been checked against System Builder, by type."""
+
+
+def _put_settings(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -> None:
+    wanted, before = memory.settings, original.settings
+    if wanted is None or before is None or wanted == before:
+        return
+    writable = SETTINGS_WRITABLE.get(type(memory), frozenset())
+    changed = [
+        name
+        for name in (
+            "area_zero_transmit",
+            "default_dynet2",
+            "area_link",
+            "startup_preset",
+        )
+        if getattr(wanted, name) != getattr(before, name)
+    ]
+    if refused := [name for name in changed if name not in writable]:
+        msg = f"settings: {', '.join(refused)} can't be written on this device yet"
+        raise EncodeError(msg)
+    base = original.sections[DEVICE_SETTINGS_SLOT].address
+    patch.bit(base + 0x20, AREA_ZERO_TRANSMIT, wanted.area_zero_transmit)
+    patch.bit(base + 0x11, DYNET1_DEFAULT, not wanted.default_dynet2)
+    if "area_link" in changed and wanted.area_link is not None:
+        channels = original.sections[CHANNEL_SLOT].address
+        patch.bit(channels + 3, AREA_LINK, wanted.area_link)
+    if "startup_preset" in changed and wanted.startup_preset is not None:
+        startup = original.sections[STARTUP_SLOT].address
+        patch.uint(startup + 4, wanted.startup_preset, 2, "start-up preset")
 
 
 def _put_panel_temperature(patch: _Patch, memory: Panel, original: Panel) -> None:
@@ -372,6 +417,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
         _put_stamp(patch, memory.stamp)
     if type(original) is type(memory):
         _put_channels(patch, memory, original)
+    _put_settings(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)
         _put_panel_temperature(patch, memory, original)

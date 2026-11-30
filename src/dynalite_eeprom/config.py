@@ -32,12 +32,15 @@ import yaml
 from .devices import (
     CASCADE_FLAGS,
     LIGHTWASH_RECORD,
+    PANIC_PRESET,
     PRESET_DISABLED,
+    PREVIOUS_PRESET,
     TEMPERATURE_NO_BROADCAST,
     TEMPERATURE_NO_CONTROL,
     CascadeRecord,
     Channel,
     DeviceMemory,
+    DeviceSettings,
     Gateway,
     Indicator,
     IRReceiver,
@@ -67,6 +70,7 @@ from .link import (
     link_text,
 )
 from .listeners import ENTRY_SIZE, format_listener, parse_listener
+from .report import startup_preset_text
 from .syntax import (
     ProgramSyntaxError,
     assemble,
@@ -97,7 +101,9 @@ TENTH_TOLERANCE: Final = 1e-6
 """How far ``delta_c`` x 10 may be from a whole number (float rounding)."""
 WRITABLE: Final = """\
 Writable now: the device name, `text`, `channels` (each record's area,
-channel and join; `role` is for reference), relay outputs' area, channel
+channel and join; `role` is for reference), `settings` (on panels the
+start-up preset, area zero transmit, default to DyNet2 and area link; on
+sensors the start-up preset), relay outputs' area, channel
 and join,
 panel buttons (label, flags, and a
 `function` or `events` programs), panel indicators (mode, preset, led,
@@ -374,7 +380,6 @@ def _sensor(memory: Sensor, names: AreaNames | None) -> Data:
         "light": None
         if memory.light is None
         else _light(memory.light, channels, names),
-        "startup_preset": memory.startup_preset,
         "day_rhythm_areas": memory.day_rhythm_areas,
         "ir": None if memory.ir is None else _ir(memory.ir),
     }
@@ -434,6 +439,72 @@ def _cascading(
     return items
 
 
+STARTUP_NAMES: Final = {"previous": PREVIOUS_PRESET, "panic": PANIC_PRESET}
+"""Start-up presets System Builder names rather than numbers."""
+
+
+def _settings(settings: DeviceSettings) -> Data:
+    data: Data = {}
+    if settings.startup_preset is not None:
+        data["startup_preset"] = (
+            startup_preset_text(settings.startup_preset)
+            if settings.startup_preset in STARTUP_NAMES.values()
+            else settings.startup_preset
+        )
+    data["start_delay_s"] = (
+        None if settings.start_delay_ms is None else settings.start_delay_ms / 1000
+    )
+    data["area_zero_transmit"] = settings.area_zero_transmit
+    data["default_dynet2"] = settings.default_dynet2
+    if settings.area_link is not None:
+        data["area_link_optional_opcodes"] = settings.area_link
+    return data
+
+
+def _startup_preset(data: Data, default: int | None) -> int | None:
+    if default is None or "startup_preset" not in data:
+        return default
+    value = data["startup_preset"]
+    if isinstance(value, str) and value in STARTUP_NAMES:
+        return STARTUP_NAMES[value]
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value < PANIC_PRESET
+    ):
+        msg = (
+            "settings.startup_preset: expected previous, panic or a preset "
+            f"number, got {value!r}"
+        )
+        raise ConfigError(msg)
+    return value
+
+
+def _apply_settings(memory: DeviceMemory, data: Data) -> None:
+    """Apply ``settings``; each one the document leaves out stays as it is."""
+    before = memory.settings
+    settings = data.get("settings")
+    if before is None or not isinstance(settings, dict):
+        return
+    where = "settings"
+    area_link = before.area_link
+    if area_link is not None:
+        area_link = _optional_bool(
+            settings, "area_link_optional_opcodes", where, area_link
+        )
+    memory.settings = replace(
+        before,
+        startup_preset=_startup_preset(settings, before.startup_preset),
+        area_zero_transmit=_optional_bool(
+            settings, "area_zero_transmit", where, before.area_zero_transmit
+        ),
+        default_dynet2=_optional_bool(
+            settings, "default_dynet2", where, before.default_dynet2
+        ),
+        area_link=area_link,
+    )
+
+
 def _channel(memory: DeviceMemory, channel: Channel) -> Inline:
     entry = Inline(
         index=channel.index,
@@ -482,6 +553,8 @@ def to_config(memory: DeviceMemory, names: AreaNames | None = None) -> Data:
             _channel(memory, c) for c in memory.channels if c.index not in shown
         ],
     }
+    if memory.settings is not None:
+        data["settings"] = _settings(memory.settings)
     match memory:
         case Panel():
             data["panel"] = _panel(memory, names)
@@ -1002,6 +1075,7 @@ def _apply_channels(memory: DeviceMemory, data: Data) -> None:
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
     _apply_channels(memory, data)
+    _apply_settings(memory, data)
     if isinstance(memory, Sensor):
         _apply_sensor(memory, data)
     if isinstance(memory, RelayController):

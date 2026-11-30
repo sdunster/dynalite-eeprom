@@ -7,8 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Final
 
 from .devices import (
+    PANIC_PRESET,
+    PREVIOUS_PRESET,
     Channel,
     DeviceMemory,
+    DeviceSettings,
     Gateway,
     LightDetector,
     Listener,
@@ -291,8 +294,6 @@ def _sensor(memory: Sensor) -> list[str]:
         f"resend inhibit: {memory.resend_inhibit_s} s",
         f"motion LED: {led}",
     ]
-    if memory.startup_preset is not None:
-        lines.append(f"start-up preset: {memory.startup_preset}")
     if memory.ir is not None:
         ir = memory.ir
         lines.append(
@@ -384,6 +385,29 @@ def _cascading(memory: DeviceMemory) -> list[str]:
     return lines
 
 
+def startup_preset_text(value: int) -> str:
+    """Return a start-up preset as System Builder names it."""
+    return {PREVIOUS_PRESET: "previous", PANIC_PRESET: "panic"}.get(value, str(value))
+
+
+def _settings(settings: DeviceSettings) -> list[str]:
+    lines = []
+    if settings.startup_preset is not None:
+        lines.append(f"start-up preset: {startup_preset_text(settings.startup_preset)}")
+    if settings.start_delay_ms is not None:
+        lines.append(f"start delay: {_seconds(settings.start_delay_ms)}")
+    comms = [
+        f"area zero transmit {'on' if settings.area_zero_transmit else 'off'}",
+        f"default to DyNet2 {'on' if settings.default_dynet2 else 'off'}",
+    ]
+    if settings.area_link is not None:
+        comms.append(
+            f"area link for optional opcodes {'on' if settings.area_link else 'off'}"
+        )
+    lines.append(f"comms: {', '.join(comms)}")
+    return lines
+
+
 def render(memory: DeviceMemory) -> str:
     """Describe decoded memory for people."""
     header = memory.header
@@ -399,6 +423,8 @@ def render(memory: DeviceMemory) -> str:
         ),
         f"programmed: {stamp}",
     ]
+    if memory.settings is not None:
+        lines += _settings(memory.settings)
     match memory:
         case Panel():
             lines += _panel(memory)

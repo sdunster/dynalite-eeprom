@@ -476,7 +476,7 @@ def ir_sensor() -> MemoryBuilder:
 def test_sensor_ir_start_up_and_day_rhythms() -> None:
     memory = decode(ir_sensor().image())
     assert isinstance(memory, Sensor)
-    assert memory.startup_preset == 1
+    assert memory.settings is None  # this test sensor has no slot 1
     assert memory.day_rhythm_areas == [19, 1, 1, 1, 1]
     assert memory.ir is not None
     ir = memory.ir
@@ -489,7 +489,6 @@ def test_sensor_ir_start_up_and_day_rhythms() -> None:
     assert (ir.ramp_wait_ms, ir.off_preset, ir.ramp_down_level) == (500, 4, 0x65)
     assert level_percent(0x4B) == 30
     lines = render(memory).splitlines()
-    assert "start-up preset: 1" in lines
     assert "day rhythm areas: 19, 1, 1, 1, 1" in lines
     assert (
         "IR: enabled, fades 2 s preset / 3 s switch / 2 s ramp, ramp wait 0.5 s, "
@@ -497,7 +496,7 @@ def test_sensor_ir_start_up_and_day_rhythms() -> None:
     ) in lines
     plain = decode(sensor().image())
     assert isinstance(plain, Sensor)
-    assert (plain.startup_preset, plain.ir, plain.day_rhythm_areas) == (None, None, [])
+    assert (plain.settings, plain.ir, plain.day_rhythm_areas) == (None, None, [])
 
 
 def test_panel_temperature_offset_is_signed() -> None:

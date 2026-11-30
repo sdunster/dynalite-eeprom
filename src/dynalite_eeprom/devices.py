@@ -61,8 +61,22 @@ PRESET_DISABLED: Final = 0x01
 """Sensor preset flags bit 0: set when the preset's actions are disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
 SENSOR_IR_SLOT: Final = 6
-SENSOR_DEVICE_SLOT: Final = 23
-"""A sensor's device settings: the start-up preset at +5."""
+DEVICE_SETTINGS_SLOT: Final = 1
+"""Panels', sensors' and relay controllers' device settings (0x33 bytes)."""
+DEVICE_SETTINGS_SIZE: Final = 0x33
+STARTUP_SLOT: Final = 23
+"""Panels' and sensors' slot 23: the start-up preset at +4 (16-bit)."""
+PREVIOUS_PRESET: Final = 0xFFFF
+"""Start-up preset "Previous Preset"."""
+PANIC_PRESET: Final = 0xFFFE
+"""Start-up preset "Panic Preset"."""
+DYNET1_DEFAULT: Final = 0x01
+"""Device settings +0x11 bit 0: set when "Default to DyNet2" is false."""
+AREA_ZERO_TRANSMIT: Final = 0x02
+"""Device settings +0x20 bit 1: set when "Area zero transmit" is enabled."""
+AREA_LINK: Final = 0x02
+"""Channel section +3 bit 1: set when "Enable area link for optional
+opcodes" is true."""
 DAY_RHYTHM_RECORDS: Final = range(21, 26)
 """A sensor's channel records for "Rhythm Receive" day rhythms 1-5."""
 IR_DISABLED: Final = 0x01
@@ -279,6 +293,30 @@ class CascadeRecord:
         return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in self.presets)
 
 
+@dataclass(frozen=True, slots=True)
+class DeviceSettings:
+    """System Builder's Device Properties: start-up and comms settings.
+
+    In slot 1 (``01 00 33``) on panels, sensors and relay controllers. Each
+    setting was placed by a System Builder change on one panel (2026-12-01;
+    the start-up preset also on one sensor, 2026-11-30).
+    """
+
+    start_delay_ms: int | None
+    """"Start delay" (+0x0A, 24-bit, 10 ms units), None if blank. Matched
+    against System Builder (1 s on panels), not changed."""
+    area_zero_transmit: bool
+    """"Area zero transmit" (+0x20 bit 1 set)."""
+    default_dynet2: bool
+    """"Default to DyNet2" (+0x11 bit 0 clear)."""
+    area_link: bool | None
+    """"Enable area link for optional opcodes" (the channel section's +3,
+    bit 1 set), None without a channel section."""
+    startup_preset: int | None
+    """"Start-up Preset" (slot 23 +4, 16-bit): a preset from 1,
+    `PREVIOUS_PRESET` or `PANIC_PRESET`; None without slot 23."""
+
+
 @dataclass(slots=True, kw_only=True)
 class DeviceMemory:
     """What all decoded devices have in common."""
@@ -302,6 +340,8 @@ class DeviceMemory:
     """Names System Builder gave persistent memory entries."""
     cascading: list[CascadeRecord] = field(default_factory=list)
     """Area cascading (panels and sensors)."""
+    settings: DeviceSettings | None = None
+    """Start-up and comms settings (panels, sensors, relay controllers)."""
     notes: list[str] = field(default_factory=list)
     """Parts that couldn't be decoded, and why."""
 
@@ -457,8 +497,6 @@ class Sensor(DeviceMemory):
     resend_inhibit_s: int | None = None
     presets: list[SensorPreset] = field(default_factory=list)
     light: LightDetector | None = None
-    startup_preset: int | None = None
-    """System Builder's "Start-up Preset" (slot 23 +5)."""
     ir: IRReceiver | None = None
     day_rhythm_areas: list[int] = field(default_factory=list)
     """The areas of "Rhythm Receive" day rhythms 1-5 (channel records
@@ -824,8 +862,6 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
         memory.presets = _read_sensor_presets(image, settings)
     if (light := memory.sections.get(LIGHT_DETECTOR_SLOT)) is not None:
         memory.light = _read_light_detector(image, light)
-    if (device := memory.sections.get(SENSOR_DEVICE_SLOT)) is not None:
-        memory.startup_preset = image.u8(device.address + 5)
     if (ir := memory.sections.get(SENSOR_IR_SLOT)) is not None:
         memory.ir = _read_ir(image, ir)
     if len(memory.channels) > DAY_RHYTHM_RECORDS[-1]:
@@ -925,6 +961,28 @@ def _read_light_detector(image: Image, section: Section) -> LightDetector:
     )
 
 
+def _read_settings(image: Image, memory: DeviceMemory) -> DeviceSettings | None:
+    section = memory.sections.get(DEVICE_SETTINGS_SLOT)
+    if section is None or section.size != DEVICE_SETTINGS_SIZE:
+        return None
+    base = section.address
+    delay = int.from_bytes(image.read(base + 0x0A, 3))
+    channels = memory.sections.get(CHANNEL_SLOT)
+    startup = memory.sections.get(STARTUP_SLOT)
+    has_startup = startup is not None and isinstance(memory, (Panel, Sensor))
+    return DeviceSettings(
+        start_delay_ms=None if delay == 0xFFFFFF else delay * FADE_UNIT_MS,
+        area_zero_transmit=bool(image.u8(base + 0x20) & AREA_ZERO_TRANSMIT),
+        default_dynet2=not image.u8(base + 0x11) & DYNET1_DEFAULT,
+        area_link=None
+        if channels is None
+        else bool(image.u8(channels.address + 3) & AREA_LINK),
+        startup_preset=image.u16(startup.address + 4)
+        if has_startup and startup is not None
+        else None,
+    )
+
+
 def _decode_sensor_safely(image: Image, memory: Sensor) -> None:
     _attempt(memory, "sensor settings", lambda: _decode_sensor(image, memory))
 
@@ -996,6 +1054,12 @@ def decode(image: Image) -> DeviceMemory:
             "area cascading",
             lambda: memory.cascading.extend(_read_cascading(image, cascading)),
         )
+    if not isinstance(memory, Gateway):
+
+        def read_settings() -> None:
+            memory.settings = _read_settings(image, memory)
+
+        _attempt(memory, "settings", read_settings)
     match memory:
         case Panel():
             _decode_panel(image, memory)

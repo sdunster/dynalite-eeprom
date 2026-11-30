@@ -259,6 +259,13 @@ reports) and `delta_c` (the change that triggers a report, in steps of
 0.1 °C). The other `flags` bits are shown for reference only. The sensor's
 logical area, channel and join are the `temperature` record in `channels`.
 
+`settings` holds System Builder's Device Properties shared by panels,
+sensors and relay controllers: `startup_preset` (`previous`, `panic` or a
+preset number), `start_delay_s` (read-only), `area_zero_transmit`,
+`default_dynet2` and `area_link_optional_opcodes`. On panels all but the
+start delay are writable; on sensors the start-up preset; on relay
+controllers they're read-only until checked against System Builder.
+
 `channels` lists the device's logical channel records: what each feature
 or button acts on. Each record's `area`, logical `channel` and `join` are
 writable. `role` names the records whose use is known: on panels `native`

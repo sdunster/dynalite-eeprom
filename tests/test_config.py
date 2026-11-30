@@ -1218,7 +1218,6 @@ def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
     data = _document(image)
     sensor_data = data["sensor"]
     assert isinstance(sensor_data, dict)
-    assert sensor_data["startup_preset"] == 1
     assert sensor_data["day_rhythm_areas"] == [19, 1, 1, 1, 1]
     assert sensor_data["ir"] == {
         "enabled": True,
@@ -1357,4 +1356,68 @@ def test_negative_temperature_offsets_are_refused_for_now() -> None:
     data = _document(image)
     data["panel"]["temperature"]["offset_c"] = -1.5  # type: ignore[index]
     with pytest.raises(ConfigError, match="negative offsets aren't checked yet"):
+        compile_config(data, image)
+
+
+SETTINGS = bytes.fromhex(
+    "ff ff ff ff ff ff ff 00 00 64 ff ff ff 01 ff 00 01 cf 00 00 ff ff ff ff "
+    "ff ff ff ff ff 01 00 c0 09 0a 00 40 00 01"
+)
+"""The pantry panel's slot 1 after its header (2026-12-01 dump)."""
+
+
+def _settings_panel() -> MemoryBuilder:
+    builder = _paired_panel()
+    builder.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
+    builder.section(0x1000, DATA, b"\xff\xff\xff", slot=23, size=0x20)
+    return builder
+
+
+def test_export_settings() -> None:
+    data = _document(_settings_panel().image())
+    assert data["settings"] == {
+        "startup_preset": "previous",
+        "start_delay_s": 1.0,
+        "area_zero_transmit": False,
+        "default_dynet2": False,
+        "area_link_optional_opcodes": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # Each as System Builder wrote it on 2026-12-01 (pantry fd:23).
+        ("area_zero_transmit", True, Change(0x70, b"\x03")),
+        ("default_dynet2", True, Change(0x61, b"\xfe")),
+        ("area_link_optional_opcodes", False, Change(0x93, b"\xfd")),
+        ("startup_preset", "panic", Change(0x1005, b"\xfe")),
+        ("startup_preset", 2, Change(0x1004, b"\x00\x02")),
+    ],
+)
+def test_compile_settings(key: str, value: object, change: Change) -> None:
+    image = _settings_panel().image()
+    data = _document(image)
+    data["settings"][key] = value  # type: ignore[index]
+    result = compile_config(data, image)
+    assert changes(image, result) == [change]
+    assert _document(result)["settings"][key] == value  # type: ignore[index]
+
+
+def test_compile_refuses_bad_or_unchecked_settings() -> None:
+    image = _settings_panel().image()
+    data = _document(image)
+    data["settings"]["startup_preset"] = 0  # type: ignore[index]
+    with pytest.raises(ConfigError, match="expected previous, panic or a preset"):
+        compile_config(data, image)
+    data = _document(image)
+    data["settings"]["start_delay_s"] = 2.0  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"settings\.start_delay_s"):
+        compile_config(data, image)
+    relays = _relay_controller()
+    relays.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
+    image = relays.image()
+    data = _document(image)
+    data["settings"]["default_dynet2"] = True  # type: ignore[index]
+    with pytest.raises(ConfigError, match="default_dynet2 can't be written on this"):
         compile_config(data, image)
