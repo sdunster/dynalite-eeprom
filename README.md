@@ -112,6 +112,43 @@ compiles exactly like a plain one. The file maps area numbers to a name, or
 to a name and preset names: `19: {name: Office, presets: {1: High, 4:
 Off}}`.
 
+### A whole site
+
+Keep one file per device in a folder (in version control, say), and the
+commands work on folders too. `export -d` writes one file per dump, named
+like the dump; `check` matches config files to dumps by device and lists
+what differs, so a fresh dump of the site shows any device changed since
+(by System Builder, say) and what changed on it:
+
+```console
+$ dynalite-eeprom export dumps/*.bin --areas areas.yaml -d site
+$ dynalite-eeprom check site fresh-dumps
+0xfd box 21 (Ensuite): fd-021-ensuite.yaml differs from fd-021-ensuite.bin
+  programmed: None in the file, '2026-11-28T21:51:34+00:00' on the device
+  panel.indicators[5].lights: False in the file, True on the device
+44 of 45 devices match their config files
+```
+
+Comments, labels in programs, and a function against the programs it
+expands to don't count as differences. `check` exits with 2 when anything
+differs, or a file or dump has no partner, and folders can hold other YAML
+files (such as `areas.yaml`). `compile` takes a folder of dumps as its base
+and writes an image, into `-d DIR`, for each device whose file changes it,
+with what changed:
+
+```console
+$ dynalite-eeprom compile site --base fresh-dumps -d images
+fd-023-pantry.yaml (0xfd box 23): wrote images/fd-023-pantry.bin
+  panel.buttons[1].label: 'Low' in the file, None on the device
+  0x001c: 98 d3 d1
+  0x3a22: 2b
+  0x3a43: 53 57 32 3d 4c 6f 77 00
+1 of 45 devices change
+```
+
+Compiling a folder makes each device match its file, so a setting changed
+on a device since the file was exported is put back: run `check` first.
+
 ### Programs and button functions
 
 Programs (button events, tasks, sensor actions) are written in System

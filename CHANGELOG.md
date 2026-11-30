@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Whole sites: `export FILE… -d DIR` exports several dumps, one file
+  each; `compile CONFIG… --base DIR -d OUT` compiles several files (or
+  folders of them) against a folder of dumps, matched by device, writing
+  images only for the devices that change and listing what changes; and the
+  new `check PATH…` compares config files with dumps and lists what
+  differs (exit status 2), for finding drift. New `config.compare` and
+  `Difference`.
+- Fix: an export made with `--areas` didn't compile on a device with area
+  cascading: the area names in its programs' comments counted as edits.
+
 ## 0.4.0 (2026-11-29)
 
 The YAML output changed: each indicator in `panel.indicators` has four new

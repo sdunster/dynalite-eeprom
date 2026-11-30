@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final, override
 
 import yaml
@@ -611,15 +611,33 @@ def _apply_sensor(memory: Sensor, data: Data) -> None:
         )
 
 
-def _differences(wanted: object, got: object, path: str = "") -> list[str]:
+@dataclass(frozen=True, slots=True)
+class Difference:
+    """A value that differs between a document and a device's configuration."""
+
+    path: str
+    """Where, for example ``panel.buttons[1].label``."""
+    document: object = None
+    device: object = None
+    note: str = ""
+    """``missing`` if only the device has it, ``unknown`` if only the
+    document does; empty when both have it."""
+
+    @override
+    def __str__(self) -> str:
+        """Return the path, with the note if there is one."""
+        return f"{self.path} ({self.note})" if self.note else self.path
+
+
+def _differences(wanted: object, got: object, path: str = "") -> list[Difference]:
     if isinstance(wanted, dict) and isinstance(got, dict):
         found = []
         for key in [*got, *(k for k in wanted if k not in got)]:
             where = f"{path}.{key}" if path else str(key)
             if key not in wanted:
-                found.append(f"{where} (missing)")
+                found.append(Difference(where, device=got[key], note="missing"))
             elif key not in got:
-                found.append(f"{where} (unknown)")
+                found.append(Difference(where, wanted[key], note="unknown"))
             else:
                 found += _differences(wanted[key], got[key], where)
         return found
@@ -630,8 +648,10 @@ def _differences(wanted: object, got: object, path: str = "") -> list[str]:
             for difference in _differences(mine, theirs, f"{path}[{index}]")
         ]
     if type(wanted) is bool or type(got) is bool:
-        return [] if type(wanted) is type(got) and wanted == got else [path]
-    return [] if wanted == got else [path]
+        same = type(wanted) is type(got) and wanted == got
+    else:
+        same = wanted == got
+    return [] if same else [Difference(path, wanted, got)]
 
 
 def _event_lines(events: object, where: str) -> dict[str, list[str]]:
@@ -1031,12 +1051,13 @@ def _task_list(data: Data) -> list[object]:
     return tasks if isinstance(tasks, list) else []
 
 
-def _canonical_buttons(buttons: list[Data]) -> list[Data]:
+def _canonical_buttons(buttons: list[Data], *, targets: bool = False) -> list[Data]:
     """Buttons with their programs as assembled bytes, for comparing.
 
     A function and the programs it expands to, or programs that differ only
-    in labels and comments, compare equal. Only called on buttons that have
-    already compiled, so they're well formed.
+    in labels and comments, compare equal. Only called on buttons that are
+    well formed. With `targets`, each button's (area, channel) is kept, as
+    ``target``.
     """
     result = []
     for button in buttons:
@@ -1049,6 +1070,8 @@ def _canonical_buttons(buttons: list[Data]) -> list[Data]:
             for k, v in button.items()
             if k not in {"function", "events", "area", "channel"}
         }
+        if targets and (target := _target(button, "")) is not None:
+            canonical["target"] = list(target[0])
         canonical["programs"] = {
             name: assemble(lines, 0).hex(" ")
             for name, lines in events.items()  # type: ignore[attr-defined]
@@ -1111,7 +1134,7 @@ def _canonical_listeners(where: Data) -> None:
         return
 
 
-def _comparable(data: Data) -> Data:
+def _comparable(data: Data, *, targets: bool = False) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
     for key in ("panel", "gateway"):
         if isinstance(part := result.get(key), dict):
@@ -1133,7 +1156,7 @@ def _comparable(data: Data) -> Data:
     if isinstance(panel, dict):
         panel = dict(panel)
         if isinstance(panel.get("buttons"), list):
-            panel["buttons"] = _canonical_buttons(panel["buttons"])
+            panel["buttons"] = _canonical_buttons(panel["buttons"], targets=targets)
         if isinstance(panel.get("tasks"), list):
             panel["tasks"] = _canonical_tasks(panel["tasks"])
         result["panel"] = panel
@@ -1185,6 +1208,42 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         # and encode verified they were written.
         panel["indicators"] = _indicators(memory.indicators)
     if differences := _differences(wanted, _comparable(to_config(decode(result)))):
-        msg = "can't write these (yet): " + ", ".join(differences)
+        msg = "can't write these (yet): " + ", ".join(map(str, differences))
         raise ConfigError(msg)
     return result
+
+
+def compare(data: Data, memory: DeviceMemory) -> list[Difference]:
+    """Return what differs between the document `data` and `memory`.
+
+    For finding drift: whether a device still has the configuration a file
+    says it has. Comments, labels in programs, and a function against the
+    programs it expands to don't count; the programming stamp does (it
+    changes on every write). Raises `ConfigError` if `data` is for another
+    device or a program in it doesn't assemble.
+    """
+    device = _get(data, "device", "")
+    code, box = _int(device, "code", "device"), _int(device, "box", "device")
+    header = memory.header
+    if (code, box) != (header.device_code, header.box):
+        msg = (
+            f"the document is for device 0x{code:02x} box {box}, but the memory "
+            f"is 0x{header.device_code:02x} box {header.box}"
+        )
+        raise ConfigError(msg)
+    got = to_config(memory)
+    found = []
+    if data.get(STAMP_KEY) != got[STAMP_KEY]:
+        found.append(Difference(STAMP_KEY, data.get(STAMP_KEY), got[STAMP_KEY]))
+    try:
+        wanted = _comparable(data, targets=True)
+    except (
+        ConfigError,
+        ProgramSyntaxError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        msg = f"the document isn't well formed: {error}"
+        raise ConfigError(msg) from error
+    return found + _differences(wanted, _comparable(got, targets=True))
