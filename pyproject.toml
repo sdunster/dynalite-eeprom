@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dynalite-eeprom"
-version = "0.4.0"
+version = "0.4.1"
 description = "Unofficial decoder for the memory of Signify Dynalite DyNet devices: panel buttons, channels, sensors and tasks"
 readme = "README.md"
 license = "MIT"

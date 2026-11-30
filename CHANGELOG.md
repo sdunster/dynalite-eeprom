@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-11-30)
 
 - Whole sites: `export FILE… -d DIR` exports several dumps, one file
   each; `compile CONFIG… --base DIR -d OUT` compiles several files (or
