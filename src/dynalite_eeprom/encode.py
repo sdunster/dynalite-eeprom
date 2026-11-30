@@ -12,8 +12,8 @@ what a write to a device needs to send.
 Writable so far:
 
 - every device: the programming stamp;
-- relay controllers and panels: channel records' area and logical channel;
-  on panels, also their off preset;
+- every device: channel records' area, logical channel and join; on
+  panels, also their off preset;
 - panels: each button indicator's mode, option byte, preset, LED flags and
   brightness levels; the temperature sensor's broadcast flag, trigger
   times and delta;
@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Final
 
 from .container import STAMP_ADDRESS, STAMP_EPOCH, container_pointers
 from .devices import (
+    CHANNEL_JOIN_OFFSET,
     CHANNEL_RECORD,
     CHANNEL_SLOT,
     CLOSED_LOOP_UNIT_MS,
@@ -47,7 +48,6 @@ from .devices import (
     DeviceMemory,
     LightDetector,
     Panel,
-    RelayController,
     Sensor,
     SensorPreset,
     decode,
@@ -123,15 +123,12 @@ CHANNEL_OFF_PRESET_OFFSET: Final = 13
 """A panel record's off preset (0 for none)."""
 
 
-def _put_channels(
-    patch: _Patch,
-    memory: RelayController | Panel,
-    original: RelayController | Panel,
-) -> None:
-    """Write changed channel records' area and logical channel.
+def _put_channels(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -> None:
+    """Write changed channel records' area, logical channel and join.
 
     Relay controllers' records are their outputs; panels' are what buttons
-    act on. Only those four bytes of a record, and a panel record's off
+    and the panel's own features act on, sensors' what their detectors
+    act on. Only those five bytes of a record, and a panel record's off
     preset, are written; the rest (such as a relay's "duplicate" flag, or a
     panel's state byte) stay as read.
     """
@@ -147,6 +144,8 @@ def _put_channels(
             patch.uint(
                 record + CHANNEL_AREA_OFFSET + 2, channel.channel, 2, f"{what} channel"
             )
+        if channel.join != before.join:
+            patch.uint(record + CHANNEL_JOIN_OFFSET, channel.join, 1, f"{what} join")
         if channel.off_preset != before.off_preset:
             if not isinstance(memory, Panel):
                 msg = f"{what}: only a panel's records have an off preset"
@@ -347,7 +346,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     patch = _Patch(image)
     if memory.stamp != original.stamp:
         _put_stamp(patch, memory.stamp)
-    if isinstance(memory, (RelayController, Panel)) and type(original) is type(memory):
+    if type(original) is type(memory):
         _put_channels(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)

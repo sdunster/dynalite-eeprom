@@ -35,6 +35,7 @@ from .devices import (
     PRESET_DISABLED,
     TEMPERATURE_NO_BROADCAST,
     CascadeRecord,
+    Channel,
     DeviceMemory,
     Gateway,
     Indicator,
@@ -48,6 +49,7 @@ from .devices import (
     SensorPreset,
     Task,
     button_records,
+    channel_role,
     decode,
     level_percent,
 )
@@ -93,7 +95,9 @@ MISSING: Final = "missing"
 TENTH_TOLERANCE: Final = 1e-6
 """How far ``delta_c`` x 10 may be from a whole number (float rounding)."""
 WRITABLE: Final = """\
-Writable now: the device name, `text`, relay outputs' area and channel,
+Writable now: the device name, `text`, `channels` (each record's area,
+channel and join; `role` is for reference), relay outputs' area, channel
+and join,
 panel buttons (label, flags, and a
 `function` or `events` programs), panel indicators (mode, preset, led,
 lights and brightness levels; a
@@ -391,6 +395,7 @@ def _relay_controller(memory: RelayController) -> Data:
                 number=output.number,
                 area=output.channel.area,
                 channel=output.channel.channel,
+                join=Hex(output.channel.join),
             )
             for output in memory.outputs
         ]
@@ -422,6 +427,18 @@ def _cascading(
             item["program"] = _program(record.program, channels, names)
         items.append(item)
     return items
+
+
+def _channel(memory: DeviceMemory, channel: Channel) -> Inline:
+    entry = Inline(
+        index=channel.index,
+        area=channel.area,
+        channel=channel.channel,
+        join=Hex(channel.join),
+    )
+    if (role := channel_role(memory, channel.index)) is not None:
+        entry["role"] = role  # read-only: it follows from the index
+    return entry
 
 
 def _shown_elsewhere(memory: DeviceMemory) -> set[int]:
@@ -457,9 +474,7 @@ def to_config(memory: DeviceMemory, names: AreaNames | None = None) -> Data:
             k: v for k, v in memory.text.items() if not _SHOWN_ELSEWHERE.fullmatch(k)
         },
         "channels": [
-            Inline(index=c.index, area=c.area, channel=c.channel)
-            for c in memory.channels
-            if c.index not in shown
+            _channel(memory, c) for c in memory.channels if c.index not in shown
         ],
     }
     match memory:
@@ -538,6 +553,13 @@ def _int(data: object, key: str, path: str) -> int:
         msg = f"{path}.{key}: expected a whole number, got {value!r}"
         raise ConfigError(msg)
     return value
+
+
+def _optional_int(data: object, key: str, path: str, default: int) -> int:
+    """Return `key` as a whole number, or `default` if the document leaves it out."""
+    if isinstance(data, dict) and key not in data:
+        return default
+    return _int(data, key, path)
 
 
 def _bool(data: object, key: str, path: str) -> bool:
@@ -633,6 +655,7 @@ def _apply_relay_controller(memory: RelayController, data: Data) -> None:
             output.channel,
             area=_int(item, "area", where),
             channel=_int(item, "channel", where),
+            join=_optional_int(item, "join", where, output.channel.join),
         )
         memory.channels[channel.index] = channel
         area_name = memory.text.get(f"A{channel.area}")
@@ -923,8 +946,33 @@ def _apply_panel_temperature(memory: Panel, data: Data) -> None:
     )
 
 
+def _apply_channels(memory: DeviceMemory, data: Data) -> None:
+    """Apply ``channels``: each listed record's area, channel and join.
+
+    Records shown elsewhere (relay outputs, button targets) aren't listed
+    here; a listed index that isn't one of these is reported when compared.
+    """
+    entries = data.get("channels")
+    if not isinstance(entries, list):
+        return
+    listed = {c.index for c in memory.channels} - _shown_elsewhere(memory)
+    for position, item in enumerate(entries):
+        where = f"channels[{position}]"
+        index = _int(item, "index", where)
+        if index not in listed:
+            continue  # reported as a difference
+        before = memory.channels[index]
+        memory.channels[index] = replace(
+            before,
+            area=_optional_int(item, "area", where, before.area),
+            channel=_optional_int(item, "channel", where, before.channel),
+            join=_optional_int(item, "join", where, before.join),
+        )
+
+
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
+    _apply_channels(memory, data)
     if isinstance(memory, Sensor):
         _apply_sensor(memory, data)
     if isinstance(memory, RelayController):

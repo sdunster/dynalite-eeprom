@@ -115,7 +115,7 @@ def test_export_shows_the_device() -> None:
         "kind": "Panel",
     }
     assert "code: 0xfd" in text
-    assert "- {index: 0, area: 1, channel: 0}" in text
+    assert "- {index: 0, area: 1, channel: 0, join: 0xff, role: native}" in text
     assert data["programmed"] == "2025-01-01T00:00:01+00:00"
     assert data["persistent"] == {0: {"value": 0xA5, "name": "index 0"}}
     first, second = data["panel"]["buttons"][:2]
@@ -168,7 +168,7 @@ def test_export_sensor() -> None:
 def test_export_relay_controller_and_notes() -> None:
     data = _document(_relay_controller().image())
     outputs = data["relay_controller"]["outputs"]  # type: ignore[index]
-    assert outputs[0] == {"number": 1, "area": 111, "channel": 1}
+    assert outputs[0] == {"number": 1, "area": 111, "channel": 1, "join": 0xFF}
     assert _document(_relay_controller().image())["text"] == {
         "A111": "Exhaust fan"  # area names are text
     }
@@ -1266,3 +1266,64 @@ def test_compile_leaves_settings_the_document_leaves_out() -> None:
     assert compile_config(data, image).data == image.data
     data["name"] = "Renamed"
     assert decode(compile_config(data, image)).name == "Renamed"
+
+
+def _entry(data: dict[str, object], index: int) -> dict[str, object]:
+    entries = data["channels"]
+    assert isinstance(entries, list)
+    (entry,) = [e for e in entries if e["index"] == index]
+    assert isinstance(entry, dict)
+    return entry
+
+
+def test_channels_show_join_and_role() -> None:
+    data = _document(_paired_panel().image())
+    assert _entry(data, 5) == {
+        "index": 5,
+        "area": 1,
+        "channel": 0,
+        "join": 0xFF,
+        "role": "temperature",
+    }
+    assert "role" not in _entry(data, 6)
+    sensor_data = _document(sensor().image())
+    assert _entry(sensor_data, 1)["role"] == "light"
+
+
+def test_compile_a_panel_channel_record() -> None:
+    """The temperature sensor's address, as System Builder wrote it (2026-12-01)."""
+    image = _paired_panel().image()
+    data = _document(image)
+    _entry(data, 5).update(area=19, channel=2, join=0xAA)
+    result = compile_config(data, image)
+    record = 0x90 + 0x1C + 14 * 5
+    assert changes(image, result) == [
+        Change(record + 6, b"\x13"),
+        Change(record + 8, b"\x02\xaa"),
+    ]
+    assert _entry(_document(result), 5)["join"] == 0xAA
+
+
+def test_compile_a_sensor_channel_record_and_a_relay_join() -> None:
+    image = sensor().image()
+    data = _document(image)
+    _entry(data, 1)["area"] = 19
+    memory = decode(compile_config(data, image))
+    assert memory.channels[1].area == 19
+    relays = _relay_controller().image()
+    data = _document(relays)
+    data["relay_controller"]["outputs"][0]["join"] = 0x0F  # type: ignore[index]
+    result = compile_config(data, relays)
+    assert changes(relays, result) == [Change(0x90 + 0x1C + 9, b"\x0f")]
+
+
+def test_compile_refuses_bad_channel_edits() -> None:
+    image = _paired_panel().image()
+    data = _document(image)
+    _entry(data, 5)["join"] = 256
+    with pytest.raises(ConfigError, match="channel 5 join: 256 doesn't fit"):
+        compile_config(data, image)
+    data = _document(image)
+    _entry(data, 5)["role"] = "lightwash"
+    with pytest.raises(ConfigError, match=r"channels\[5\].role"):
+        compile_config(data, image)

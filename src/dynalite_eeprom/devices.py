@@ -48,9 +48,9 @@ LIGHTWASH_DISABLED: Final = 0x01
 LIGHTWASH_RECORD: Final = 2
 """The logical channel record holding a panel's Lightwash area."""
 TEMPERATURE_NO_BROADCAST: Final = 0x02
+"""Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
 PRESET_DISABLED: Final = 0x01
 """Sensor preset flags bit 0: set when the preset's actions are disabled."""
-"""Temperature flags bit 1: set when "Broadcast temperature" is disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
 SENSOR_IR_SLOT: Final = 6
 SENSOR_DEVICE_SLOT: Final = 23
@@ -64,6 +64,24 @@ FADE_UNIT_MS: Final = 10
 GATEWAY_TASK_SLOT: Final = 19
 
 CHANNEL_RECORD: Final = 14
+CHANNEL_JOIN_OFFSET: Final = 9
+"""A channel record's join byte (System Builder changes, 2026-12-01)."""
+PANEL_CHANNEL_ROLES: Final = {0: "native", 2: "lightwash", 5: "temperature"}
+"""What a panel's own channel records are for: the native logical address,
+the Lightwash area and the temperature sensor's address. Each placed by a
+System Builder change on one panel (2026-11-29 and 2026-12-01)."""
+SENSOR_CHANNEL_ROLES: Final = {
+    0: "motion",
+    1: "light",
+    2: "light offset row 2",
+    3: "light offset row 3",
+    10: "IR temperature",
+    **{21 + n: f"day rhythm {n + 1}" for n in range(5)},
+}
+"""What a sensor's channel records are for, each placed by a System
+Builder change on one sensor (2026-11-30 and 2026-12-01). The light
+detector's logical address sets the area and join of records 1-3 and the
+channel of record 1; the offset rows' channels are records 2 and 3."""
 BUTTON_RECORD: Final = 9
 INDICATOR_RECORD: Final = 8
 LED_DISABLED: Final = 0x80
@@ -90,7 +108,9 @@ class Channel:
     channel: int
     """The logical channel in the area; 0 means all channels."""
     raw: bytes
-    """All 14 bytes, most of them not decoded yet."""
+    """All 14 bytes, some of them not decoded yet."""
+    join: int = BLANK
+    """Byte 9: the join (0xFF joins every channel)."""
     off_preset: int | None = None
     """Byte 13 on a panel: the preset (from 1) that turns a toggle or ramp
     button's area off, so the panel knows its level is then zero. None
@@ -489,6 +509,15 @@ def _read_persistent(image: Image, memory: DeviceMemory) -> None:
             return
 
 
+def channel_role(memory: DeviceMemory, index: int) -> str | None:
+    """Return what channel record `index` is known to be for, if anything."""
+    if isinstance(memory, Panel):
+        return PANEL_CHANNEL_ROLES.get(index)
+    if isinstance(memory, Sensor):
+        return SENSOR_CHANNEL_ROLES.get(index)
+    return None
+
+
 def _read_channels(image: Image, section: Section) -> list[Channel]:
     """Read the logical channel records (a list header at +0x10, records at +0x1C)."""
     if image.u8(section.address + 0x10) != 0x02:
@@ -508,6 +537,7 @@ def _read_channels(image: Image, section: Section) -> list[Channel]:
                 area=int.from_bytes(raw[5:7]),
                 channel=int.from_bytes(raw[7:9]),
                 raw=raw,
+                join=raw[CHANNEL_JOIN_OFFSET],
                 off_preset=None if raw[13] in {0, BLANK} else raw[13],
             )
         )

@@ -109,7 +109,7 @@ def test_check_reports_drift(site: Path) -> None:
     config = site / "configs" / "fd-007-hall.yaml"
     text = config.read_text().replace("label: 'On'", "label: Two")
     text = text.replace("- 'Null'", "- RecallPreset(LC=15, P=3, F=1)", 1)
-    text = text.replace("- {index: 16, area: 144, channel: 0}\n", "")
+    text = text.replace("- {index: 16, area: 144, channel: 0, join: 0xff}\n", "")
     text = text.replace("  flags: 0xfe\n", "  colour: red\n", 1)
     config.write_text(text.replace("name: Hall", f"name: {'Hall' * 20}"))
     status, out, _ = _run("check", str(site / "configs"), str(site / "dumps"))

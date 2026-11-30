@@ -254,8 +254,17 @@ A panel's temperature sensor is writable: `panel.temperature`'s
 reports) and `delta_c` (the change that triggers a report, in steps of
 0.1 °C). The other `flags` bits are shown for reference only.
 
-Relay controllers' outputs are writable: each output's `area` and logical
-`channel`, written in place in its channel record (the record's other
+`channels` lists the device's logical channel records: what each feature
+or button acts on. Each record's `area`, logical `channel` and `join` are
+writable. `role` names the records whose use is known: on panels `native`
+(the panel's own logical address), `lightwash` and `temperature`; on
+sensors `motion`, `light` (the light detector's address; its area and
+join are also in the two `light offset row` records, which hold the offset
+rows' channels), `IR temperature` and `day rhythm 1`-`5`. Records shown
+elsewhere (relay outputs, button targets) aren't listed.
+
+Relay controllers' outputs are writable: each output's `area`, logical
+`channel` and `join`, written in place in its channel record (the record's other
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
 names are the `A<area>` keys in `text`.
 
@@ -313,7 +322,8 @@ Nothing is rebuilt from scratch: bytes the decoder doesn't understand stay
 as read. `encode` decodes its result and raises `EncodeError` unless that
 gives back exactly the edited memory, so an edit to a field it can't write
 yet is refused rather than lost. Writable so far: the programming stamp on
-every device; relay controller outputs' area and logical channel; panel
+every device; every device's channel records' area, logical channel and
+join; panel
 buttons (through the YAML configuration); panel indicators' mode, option
 byte, preset, LED flags and brightness levels; the panel temperature
 sensor's broadcast flag, trigger times and delta; and on sensors
