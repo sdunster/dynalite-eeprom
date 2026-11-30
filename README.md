@@ -248,6 +248,10 @@ sorted, as System Builder does, and anything after them in the text section
 moves along unchanged. A gateway's text is never rewritten: its section
 holds more than names.
 
+A panel's `proximity_timeout_s`, `lightwash` (on or off) and
+`lightwash_area` are writable. The Lightwash area is also the `lightwash`
+record in `channels`: edit either one (or both, to the same area).
+
 A panel's temperature sensor is writable: `panel.temperature`'s `control`
 (bit 0 of `flags`), `respond` ("Respond to temperature requests", a flag in
 the panel's `temperature` channel record), `offset_c` ("Measured

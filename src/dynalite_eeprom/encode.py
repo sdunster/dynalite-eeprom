@@ -14,8 +14,9 @@ Writable so far:
 - every device: the programming stamp;
 - every device: channel records' area, logical channel and join; on
   panels, also their off preset;
-- panels: the start-up preset, area zero transmit, default to DyNet2 and
-  area link for optional opcodes; sensors: the start-up preset;
+- panels: the proximity timeout, Lightwash on or off, the start-up preset,
+  area zero transmit, default to DyNet2 and area link for optional
+  opcodes; sensors: the start-up preset;
 - panels: each button indicator's mode, option byte, preset, LED flags and
   brightness levels; the temperature sensor's control, broadcast and
   respond flags, offset, trigger times and delta;
@@ -47,8 +48,11 @@ from .devices import (
     INDICATOR_SLOT,
     LED_DISABLED,
     LIGHT_DETECTOR_SLOT,
+    LIGHTWASH_DISABLED,
     MOTION_LED_BIT,
     NO_REQUESTS,
+    PANEL_LIGHTWASH_SLOT,
+    PANEL_PROXIMITY_SLOT,
     PANEL_TEMPERATURE_SLOT,
     PRESET_DISABLED,
     SENSOR_SETTINGS_SLOT,
@@ -245,6 +249,24 @@ def _put_settings(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -
         patch.uint(startup + 4, wanted.startup_preset, 2, "start-up preset")
 
 
+def _put_panel_features(patch: _Patch, memory: Panel, original: Panel) -> None:
+    """Write the proximity timeout and whether Lightwash is enabled."""
+    if memory.proximity_timeout_s != original.proximity_timeout_s:
+        section = original.sections.get(PANEL_PROXIMITY_SLOT)
+        if section is None or memory.proximity_timeout_s is None:
+            msg = "proximity timeout: the panel has no proximity section"
+            raise EncodeError(msg)
+        patch.uint(
+            section.address + 0x16, memory.proximity_timeout_s, 2, "proximity timeout"
+        )
+    if memory.lightwash != original.lightwash:
+        section = original.sections.get(PANEL_LIGHTWASH_SLOT)
+        if section is None or memory.lightwash is None:
+            msg = "lightwash: the panel has no Lightwash section"
+            raise EncodeError(msg)
+        patch.bit(section.address + 0x19, LIGHTWASH_DISABLED, not memory.lightwash)
+
+
 def _put_panel_temperature(patch: _Patch, memory: Panel, original: Panel) -> None:
     section = original.sections.get(PANEL_TEMPERATURE_SLOT)
     wanted, before = memory.temperature, original.temperature
@@ -421,6 +443,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)
         _put_panel_temperature(patch, memory, original)
+        _put_panel_features(patch, memory, original)
     if isinstance(memory, Sensor) and isinstance(original, Sensor):
         _put_sensor(patch, memory, original)
     result = Image(bytes(patch.data))

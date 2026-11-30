@@ -112,7 +112,8 @@ button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and
 program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
-syntax, or a raw entry), panel temperature (control, broadcast, respond,
+syntax, or a raw entry), panel proximity_timeout_s, lightwash and
+lightwash_area, panel temperature (control, broadcast, respond,
 offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
 follows control and broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
@@ -1072,8 +1073,38 @@ def _apply_channels(memory: DeviceMemory, data: Data) -> None:
         )
 
 
+def _apply_panel_features(memory: Panel, data: Data, original: list[Channel]) -> None:
+    """Apply the proximity timeout and Lightwash (on or off, and its area).
+
+    The Lightwash area is also the `lightwash` record in ``channels``; an
+    edit to either one counts, and edits to both must agree.
+    """
+    panel = data.get("panel")
+    if not isinstance(panel, dict):
+        return
+    if memory.proximity_timeout_s is not None:
+        memory.proximity_timeout_s = _optional_int(
+            panel, "proximity_timeout_s", "panel", memory.proximity_timeout_s
+        )
+    if memory.lightwash is not None:
+        memory.lightwash = _optional_bool(panel, "lightwash", "panel", memory.lightwash)
+    if len(memory.channels) > LIGHTWASH_RECORD and "lightwash_area" in panel:
+        record = memory.channels[LIGHTWASH_RECORD]
+        before = original[LIGHTWASH_RECORD].area
+        area = _int(panel, "lightwash_area", "panel")
+        if area != before and record.area not in {before, area}:
+            msg = (
+                f"panel.lightwash_area: {area} disagrees with the lightwash "
+                f"record in channels ({record.area})"
+            )
+            raise ConfigError(msg)
+        if area != before:
+            memory.channels[LIGHTWASH_RECORD] = replace(record, area=area)
+
+
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
+    original = list(memory.channels)
     _apply_channels(memory, data)
     _apply_settings(memory, data)
     if isinstance(memory, Sensor):
@@ -1084,6 +1115,7 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
         _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
         _apply_panel_temperature(memory, data)
+        _apply_panel_features(memory, data, original)
 
 
 def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
@@ -1414,6 +1446,30 @@ def _comparable(data: Data, *, targets: bool = False) -> Data:
     return result
 
 
+def _agree(wanted: Data, memory: DeviceMemory) -> None:
+    """Give settings shown twice the value that was applied, in both places.
+
+    The Lightwash area is a panel setting and a channel record; an edit to
+    either was applied (and checked to agree), so the other one follows.
+    """
+    panel = wanted.get("panel")
+    if not isinstance(memory, Panel) or not isinstance(panel, dict):
+        return
+    if len(memory.channels) <= LIGHTWASH_RECORD:
+        return
+    area = memory.channels[LIGHTWASH_RECORD].area
+    if "lightwash_area" in panel:
+        wanted["panel"] = {**panel, "lightwash_area": area}
+    entries = wanted.get("channels")
+    if isinstance(entries, list):
+        wanted["channels"] = [
+            {**e, "area": area}
+            if isinstance(e, dict) and e.get("index") == LIGHTWASH_RECORD
+            else e
+            for e in entries
+        ]
+
+
 def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -> Image:
     """Return `image` with the configuration in `data` applied.
 
@@ -1453,6 +1509,7 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
     except (EncodeError, LinkError) as error:
         raise ConfigError(str(error)) from error
     wanted = _comparable(data)
+    _agree(wanted, memory)
     panel = wanted.get("panel")
     if isinstance(memory, Panel) and isinstance(panel, dict) and "indicators" in panel:
         # Checked when they were applied (some follow the button functions),

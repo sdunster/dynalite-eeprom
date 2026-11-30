@@ -1421,3 +1421,43 @@ def test_compile_refuses_bad_or_unchecked_settings() -> None:
     data["settings"]["default_dynet2"] = True  # type: ignore[index]
     with pytest.raises(ConfigError, match="default_dynet2 can't be written on this"):
         compile_config(data, image)
+
+
+def _features_panel() -> MemoryBuilder:
+    builder = _paired_panel()
+    proximity = bytes.fromhex("ff" * 13 + "01 fe 0e 80 0e f6 00 05")
+    builder.section(0x0E60, 0x01, proximity, slot=6, size=0xB4)
+    lightwash = bytes.fromhex(
+        "ff" * 13 + "01 ff ff 00 02 ff ff ff ff fe ff ff fe ff fe"
+    )
+    return builder.section(0x0FC0, 0x01, lightwash, slot=5, size=0x22)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # As System Builder wrote them on the pantry panel (2026-11-29).
+        ("proximity_timeout_s", 7, Change(0x0E77, b"\x07")),
+        ("lightwash", False, Change(0x0FD9, b"\xff")),
+        ("lightwash_area", 19, Change(0x90 + 0x1C + 14 * 2 + 6, b"\x13")),
+    ],
+)
+def test_compile_panel_features(key: str, value: object, change: Change) -> None:
+    image = _features_panel().image()
+    data = _document(image)
+    data["panel"][key] = value  # type: ignore[index]
+    result = compile_config(data, image)
+    assert changes(image, result) == [change]
+    assert _document(result)["panel"][key] == value  # type: ignore[index]
+
+
+def test_lightwash_area_is_also_its_channel_record() -> None:
+    image = _features_panel().image()
+    data = _document(image)
+    _entry(data, 2)["area"] = 19  # the record alone
+    assert decode(compile_config(data, image)).channels[2].area == 19
+    data["panel"]["lightwash_area"] = 19  # type: ignore[index]
+    assert decode(compile_config(data, image)).channels[2].area == 19  # both
+    data["panel"]["lightwash_area"] = 20  # type: ignore[index]
+    with pytest.raises(ConfigError, match="disagrees with the lightwash record"):
+        compile_config(data, image)
