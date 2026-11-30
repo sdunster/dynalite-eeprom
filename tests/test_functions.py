@@ -90,7 +90,8 @@ def test_recall_user_preset() -> None:
     }
 
 
-def test_toggle_with_a_join_and_a_channel() -> None:
+def test_toggle_with_flags_and_a_channel() -> None:
+    """Bit 5 of the program flags is DyNet mute; other bits stay as `join`."""
     assert check(button(toggle(1, 1, 4, 50, CODE, join=0x01))) == {
         "name": "TogglePreset",
         "area": 6,
@@ -98,9 +99,13 @@ def test_toggle_with_a_join_and_a_channel() -> None:
         "on_preset": 1,
         "off_preset": 4,
         "fade": 0.5,
-        "join": 0x01,
+        "dynet_mute": True,
+        "join": 0x21,
         "lc": 1,
     }
+    settings = check(button(toggle(1, 1, 4, 50, CODE, join=0x7F)))
+    assert settings is not None
+    assert (settings["join"], "dynet_mute" in settings) == (0x7F, False)
 
 
 def test_one_touch_ramp_only() -> None:

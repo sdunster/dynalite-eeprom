@@ -26,6 +26,13 @@ The functions and the events they use, as compiled by System Builder
   ``5c DEVICE BOX OP TASK 00 00``: OP 0x10 start, 0x11 stop, 0x12 pause,
   0x13 resume (the DyNet opcode list; start confirmed on the test site,
   where a "Night" press made the PDEG run its task 2).
+
+The byte after each recall, ramp and stop opcode (shown as ``J=`` in the
+program syntax) is a flags byte, not the join: System Builder's "DyNet
+mute" clears its bit 5, and then the button's action isn't sent on DyNet
+(confirmed on the pantry panel, 2026-12-01). A function shows that as
+``dynet_mute: true``; any other bits that differ from 0xFF stay as
+``join``.
 """
 
 from __future__ import annotations
@@ -53,6 +60,9 @@ FUNCTIONS: Final = (
     "TaskControl",
 )
 
+DYNET_SEND: Final = 0x20
+"""Program flags bit 5: clear when the button's action is "DyNet mute"."""
+
 PHYSICAL: Final = 0x5C
 TASK_ACTIONS: Final = {"start": 0x10, "stop": 0x11, "pause": 0x12, "resume": 0x13}
 """The physical opcode for each TaskControl action."""
@@ -65,6 +75,15 @@ def _seconds_value(ms: int) -> int | float:
 
 def _join_text(settings: Settings) -> str:
     join = settings.get("join", JOIN_ALL)
+    mute = settings.get("dynet_mute", False)
+    if not isinstance(mute, bool):
+        msg = f"{settings.get('name')}: dynet_mute {mute!r} isn't true or false"
+        raise ProgramSyntaxError(msg)
+    if not isinstance(join, int) or isinstance(join, bool) or not 0 <= join <= 0xFF:
+        msg = f"{settings.get('name')}: join {join!r} isn't a number from 0 to 255"
+        raise ProgramSyntaxError(msg)
+    if mute:
+        join &= ~DYNET_SEND
     return "" if join == JOIN_ALL else f", J=0x{join:02x}"
 
 
@@ -118,7 +137,9 @@ def _task_control(settings: Settings) -> list[str]:
 def _check(settings: Settings, keys: Sequence[str]) -> None:
     missing = [key for key in keys if key not in settings]
     unknown = [
-        key for key in settings if key not in {*keys, "name", "join", "area", "channel"}
+        key
+        for key in settings
+        if key not in {*keys, "name", "join", "dynet_mute", "area", "channel"}
     ]
     if missing or unknown:
         what = [f"missing {', '.join(missing)}"] if missing else []
@@ -182,8 +203,10 @@ def _first[T: Instruction](
 
 def _from_recall(recall: RecallPreset) -> Settings:
     settings: Settings = {"lc": recall.channel, "fade": _seconds_value(recall.fade_ms)}
-    if recall.join != JOIN_ALL:
-        settings["join"] = recall.join
+    if not recall.join & DYNET_SEND:
+        settings["dynet_mute"] = True
+    if (rest := recall.join | DYNET_SEND) != JOIN_ALL:
+        settings["join"] = rest
     return settings
 
 

@@ -208,6 +208,15 @@ panel at the test site), so a write changes only what differs, plus any
 programs that move. A program that branches to a fixed address instead of a
 label, or holds `Raw(…)` bytes, can't be moved.
 
+`enable_when_panel_disabled` is System Builder's button setting of that
+name (bit 1 of `flags`). System Builder also changes the button's indicator
+mode when it sets it (`0x30` to `0x33` on a recall button); compiling
+leaves the indicator as it is. A function's `dynet_mute: true` is System
+Builder's "DyNet mute": the button still acts on the panel but sends
+nothing on DyNet. In programs it's bit 5 of the flags byte that the syntax
+shows as `J=` (0xdf); that byte isn't a join, though its other bits are
+still shown as one.
+
 A button's target is writable: the `area` (and `channel`, if not all
 channels) in its `function`, or at the button's own level for a button with
 programs (which reach it as `LC<n>`). Each button has its own channel

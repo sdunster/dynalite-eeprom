@@ -105,8 +105,9 @@ channel and join; `role` is for reference), `settings` (on panels the
 start-up preset, area zero transmit, default to DyNet2 and area link; on
 sensors the start-up preset), relay outputs' area, channel
 and join,
-panel buttons (label, flags, and a
-`function` or `events` programs), panel indicators (mode, preset, led,
+panel buttons (label, flags,
+enable_when_panel_disabled, and a `function`, with dynet_mute, or `events`
+programs), panel indicators (mode, preset, led,
 lights, brightness levels and fade_s; a
 button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
@@ -205,6 +206,7 @@ def _button(
 ) -> Data:
     data: Data = {"number": button.number, "label": button.label}
     data["flags"] = Hex(button.flags)
+    data["enable_when_panel_disabled"] = not button.flags & ENABLED_WHEN_DISABLED
     settings = recognise(button, channels)
     if settings is not None:
         for key in ("join", "device"):
@@ -1140,6 +1142,22 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
         _apply_panel_features(memory, data, original)
 
 
+ENABLED_WHEN_DISABLED: Final = 0x02
+"""Button flags bit 1: clear when "Enable when panel disabled" is true
+(System Builder change on the pantry panel, 2026-12-01)."""
+
+
+def _button_flags(button: object, where: str) -> int:
+    """Return the button's flags, with `enable_when_panel_disabled` applied."""
+    flags = _int(button, "flags", where)
+    if isinstance(button, dict) and "enable_when_panel_disabled" in button:
+        if _bool(button, "enable_when_panel_disabled", where):
+            flags &= ~ENABLED_WHEN_DISABLED
+        else:
+            flags |= ENABLED_WHEN_DISABLED
+    return flags
+
+
 def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
     panel = _get(data, "panel", "")
     buttons = _get(panel, "buttons", "panel")
@@ -1149,7 +1167,7 @@ def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
     result = []
     for index, button in enumerate(buttons):
         where = f"panel.buttons[{index}]"
-        flags = _int(button, "flags", where)
+        flags = _button_flags(button, where)
         if isinstance(button, dict) and "function" in button:
             events = _function_lines(button["function"], f"{where}.function")
         else:
@@ -1354,6 +1372,12 @@ def _canonical_buttons(buttons: list[Data], *, targets: bool = False) -> list[Da
             for k, v in button.items()
             if k not in {"function", "events", "area", "channel"}
         }
+        # `enable_when_panel_disabled` is a bit of the flags (checked when
+        # applied), so compare the flags it gives.
+        if canonical.pop("enable_when_panel_disabled", None) is not None and (
+            "flags" in canonical
+        ):
+            canonical["flags"] = _button_flags(button, "")
         if targets and (target := _target(button, "")) is not None:
             canonical["target"] = list(target[0])
         canonical["programs"] = {

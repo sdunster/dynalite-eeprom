@@ -142,14 +142,14 @@ def test_export_shows_the_device() -> None:
     assert listener == {"task": 1, "listen": "Start(A=241, P=1)"}
 
 
-def test_export_function_with_a_join() -> None:
+def test_export_function_with_dynet_mute() -> None:
     builder = MemoryBuilder()
     builder.channels([(5, 0)])
-    builder.buttons(0x2000, [[recall(0, 1, 0, join=0x01) + END]])
+    builder.buttons(0x2000, [[recall(0, 1, 0, join=0xDF) + END]])
     text = export(decode(builder.image()))
     assert (
         "function: {name: RecallUserPreset, area: 5, preset: 1, fade: 0, "
-        "join: 0x01, lc: 0}" in text
+        "dynet_mute: true, lc: 0}" in text
     )
 
 
@@ -1480,3 +1480,27 @@ def test_indicator_fade_must_fit() -> None:
     data["panel"]["indicators"][1]["fade_s"] = 2.56  # type: ignore[index]
     with pytest.raises(ConfigError, match="fade: 256 doesn't fit"):
         compile_config(data, image)
+
+
+def test_compile_dynet_mute() -> None:
+    """System Builder's "DyNet mute" on button 1 cleared bit 5 of its recall's flags."""
+    image = _paired_panel().image()
+    data = _document(image)
+    _buttons(data)[0]["function"]["dynet_mute"] = True  # type: ignore[index]
+    result = compile_config(data, image)
+    ((change,),) = [changes(image, result)]
+    assert change.data == b"\xdf"
+    assert image.data[change.address - 1] == 0x1D  # the recall opcode before it
+    assert _buttons(_document(result))[0]["function"]["dynet_mute"] is True  # type: ignore[index]
+
+
+def test_compile_enable_when_panel_disabled() -> None:
+    """As System Builder wrote it for pantry button 2 (2026-12-01): flags bit 1."""
+    image = _paired_panel().image()
+    data = _document(image)
+    assert _buttons(data)[1]["enable_when_panel_disabled"] is False
+    _buttons(data)[1]["enable_when_panel_disabled"] = True
+    result = compile_config(data, image)
+    assert changes(image, result) == [Change(0x2189, b"\xfc")]
+    shown = _buttons(_document(result))[1]
+    assert (shown["flags"], shown["enable_when_panel_disabled"]) == (0xFC, True)
