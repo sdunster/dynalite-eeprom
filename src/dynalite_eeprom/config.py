@@ -31,6 +31,7 @@ import yaml
 
 from .devices import (
     CASCADE_FLAGS,
+    DAY_RHYTHM_RECORDS,
     LIGHTWASH_RECORD,
     PANIC_PRESET,
     PRESET_DISABLED,
@@ -118,7 +119,9 @@ lightwash_area, panel temperature (control, broadcast, respond,
 offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
 follows control and broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
-each set-up preset's enabled, timeout_s, on_motion and on_no_motion
+day_rhythm_areas, ir preset_fade_s, ramp_down_level (as a byte when
+changed) and rc5_group, each set-up preset's enabled, timeout_s,
+on_motion and on_no_motion
 programs, and the light settings and each band's limits and actions (not
 the number of presets or bands, or enabling a preset that was never set up). Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
@@ -398,6 +401,7 @@ def _ir(ir: IRReceiver) -> Data:
         "ramp_wait_s": ir.ramp_wait_ms / 1000,
         "off_preset": ir.off_preset,
         "ramp_down_level": f"{level_percent(ir.ramp_down_level)}%",
+        "rc5_group": chr(ord("A") + ir.rc5_group),
     }
 
 
@@ -759,6 +763,7 @@ def _apply_sensor(memory: Sensor, data: Data) -> None:
         memory.light = _apply_light(
             memory.light, _get(sensor, "light", "sensor"), "sensor.light"
         )
+    _apply_ir(memory, sensor)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1097,12 +1102,99 @@ def _apply_channels(memory: DeviceMemory, data: Data) -> None:
         )
 
 
-def _apply_panel_features(memory: Panel, data: Data, original: list[Channel]) -> None:
-    """Apply the proximity timeout and Lightwash (on or off, and its area).
+def _shown_twice(memory: DeviceMemory) -> list[tuple[tuple[str | int, ...], int]]:
+    """Return the settings that are also a channel record's area, with the record.
 
-    The Lightwash area is also the `lightwash` record in ``channels``; an
-    edit to either one counts, and edits to both must agree.
+    A panel's Lightwash area, and a sensor's day rhythm areas.
     """
+    if isinstance(memory, Panel) and len(memory.channels) > LIGHTWASH_RECORD:
+        return [(("panel", "lightwash_area"), LIGHTWASH_RECORD)]
+    if isinstance(memory, Sensor) and memory.day_rhythm_areas:
+        return [
+            (("sensor", "day_rhythm_areas", n), record)
+            for n, record in enumerate(DAY_RHYTHM_RECORDS)
+        ]
+    return []
+
+
+def _at(data: object, path: tuple[str | int, ...]) -> tuple[bool, object]:
+    """Return whether the document has `path`, and its value there."""
+    for key in path:
+        # Two branches so the type checker knows each index's type.
+        if isinstance(key, int) and isinstance(data, list) and key < len(data):  # noqa: SIM114
+            data = data[key]
+        elif isinstance(key, str) and isinstance(data, dict) and key in data:
+            data = data[key]
+        else:
+            return False, None
+    return True, data
+
+
+def _apply_shown_twice(
+    memory: DeviceMemory, data: Data, original: list[Channel]
+) -> None:
+    """Apply areas shown both as a setting and as a channel record.
+
+    An edit to either one counts; edits to both must agree.
+    """
+    for path, record in _shown_twice(memory):
+        found, value = _at(data, path)
+        if not found:
+            continue
+        where = ".".join(f"[{k}]" if isinstance(k, int) else k for k in path)
+        where = where.replace(".[", "[")
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = f"{where}: expected a whole number, got {value!r}"
+            raise ConfigError(msg)
+        before, current = original[record].area, memory.channels[record]
+        if value != before and current.area not in {before, value}:
+            msg = (
+                f"{where}: {value} disagrees with channel record {record} "
+                f"({current.area})"
+            )
+            raise ConfigError(msg)
+        if value != before:
+            memory.channels[record] = replace(current, area=value)
+
+
+def _apply_ir(memory: Sensor, sensor: object) -> None:
+    """Apply the IR settings that can be written (see `encode`)."""
+    before = memory.ir
+    if before is None or not isinstance(sensor, dict) or "ir" not in sensor:
+        return
+    ir, where = sensor["ir"], "sensor.ir"
+    level = before.ramp_down_level
+    if isinstance(ir, dict) and "ramp_down_level" in ir:
+        value = ir["ramp_down_level"]
+        if value != f"{level_percent(level)}%":
+            # System Builder's percentages for this byte aren't a simple scale
+            # (30 % is 0x4b, 40 % 0x65), so a new level is given as the byte.
+            if isinstance(value, str) and value.startswith("0x"):
+                value = int(value, 16)
+            if isinstance(value, bool) or not isinstance(value, int):
+                msg = (
+                    f"{where}.ramp_down_level: give a new level as a byte, such "
+                    f"as 0x65 (System Builder's 40 %), got {value!r}"
+                )
+                raise ConfigError(msg)
+            level = value
+    group = before.rc5_group
+    if isinstance(ir, dict) and "rc5_group" in ir:
+        letter = ir["rc5_group"]
+        if not isinstance(letter, str) or len(letter) != 1 or not letter.isupper():
+            msg = f"{where}.rc5_group: expected a letter such as A, got {letter!r}"
+            raise ConfigError(msg)
+        group = ord(letter) - ord("A")
+    memory.ir = replace(
+        before,
+        preset_fade_ms=_milliseconds(ir, "preset_fade_s", where, before.preset_fade_ms),
+        ramp_down_level=level,
+        rc5_group=group,
+    )
+
+
+def _apply_panel_features(memory: Panel, data: Data) -> None:
+    """Apply the proximity timeout and whether Lightwash is on."""
     panel = data.get("panel")
     if not isinstance(panel, dict):
         return
@@ -1112,18 +1204,6 @@ def _apply_panel_features(memory: Panel, data: Data, original: list[Channel]) ->
         )
     if memory.lightwash is not None:
         memory.lightwash = _optional_bool(panel, "lightwash", "panel", memory.lightwash)
-    if len(memory.channels) > LIGHTWASH_RECORD and "lightwash_area" in panel:
-        record = memory.channels[LIGHTWASH_RECORD]
-        before = original[LIGHTWASH_RECORD].area
-        area = _int(panel, "lightwash_area", "panel")
-        if area != before and record.area not in {before, area}:
-            msg = (
-                f"panel.lightwash_area: {area} disagrees with the lightwash "
-                f"record in channels ({record.area})"
-            )
-            raise ConfigError(msg)
-        if area != before:
-            memory.channels[LIGHTWASH_RECORD] = replace(record, area=area)
 
 
 def _apply(memory: DeviceMemory, data: Data) -> None:
@@ -1131,15 +1211,20 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
     original = list(memory.channels)
     _apply_channels(memory, data)
     _apply_settings(memory, data)
+    _apply_shown_twice(memory, data, original)
     if isinstance(memory, Sensor):
         _apply_sensor(memory, data)
+        if memory.day_rhythm_areas:  # read from the records, which may have changed
+            memory.day_rhythm_areas = [
+                memory.channels[record].area for record in DAY_RHYTHM_RECORDS
+            ]
     if isinstance(memory, RelayController):
         _apply_relay_controller(memory, data)
     if isinstance(memory, Panel):
         _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
         _apply_panel_temperature(memory, data)
-        _apply_panel_features(memory, data, original)
+        _apply_panel_features(memory, data)
 
 
 ENABLED_WHEN_DISABLED: Final = 0x02
@@ -1412,6 +1497,15 @@ def _canonical_sensor(sensor: Data) -> Data:
         {k: _canonical_preset_value(k, v) for k, v in preset.items()}
         for preset in sensor["presets"]  # type: ignore[attr-defined]
     ]
+    ir = sensor.get("ir")
+    level = ir.get("ramp_down_level") if isinstance(ir, dict) else None
+    if isinstance(ir, dict) and isinstance(level, str) and level.startswith("0x"):
+        # A new level given as its byte (checked when applied).
+        with suppress(ValueError):
+            sensor["ir"] = {
+                **ir,
+                "ramp_down_level": f"{level_percent(int(level, 16))}%",
+            }
     light = sensor.get("light")
     if isinstance(light, dict) and isinstance(bands := light.get("bands"), list):
         sensor["light"] = {
@@ -1493,27 +1587,26 @@ def _comparable(data: Data, *, targets: bool = False) -> Data:
 
 
 def _agree(wanted: Data, memory: DeviceMemory) -> None:
-    """Give settings shown twice the value that was applied, in both places.
+    """Give areas shown twice the value that was applied, in both places.
 
-    The Lightwash area is a panel setting and a channel record; an edit to
-    either was applied (and checked to agree), so the other one follows.
+    See `_shown_twice`: an edit to either place was applied (and checked to
+    agree), so the other one follows.
     """
-    panel = wanted.get("panel")
-    if not isinstance(memory, Panel) or not isinstance(panel, dict):
-        return
-    if len(memory.channels) <= LIGHTWASH_RECORD:
-        return
-    area = memory.channels[LIGHTWASH_RECORD].area
-    if "lightwash_area" in panel:
-        wanted["panel"] = {**panel, "lightwash_area": area}
-    entries = wanted.get("channels")
-    if isinstance(entries, list):
-        wanted["channels"] = [
-            {**e, "area": area}
-            if isinstance(e, dict) and e.get("index") == LIGHTWASH_RECORD
-            else e
-            for e in entries
-        ]
+    for path, record in _shown_twice(memory):
+        area = memory.channels[record].area
+        found, _ = _at(wanted, path)
+        if found:
+            *parents, last = path
+            _, parent = _at(wanted, tuple(parents))
+            parent[last] = area  # type: ignore[index]
+        entries = wanted.get("channels")
+        if isinstance(entries, list):
+            wanted["channels"] = [
+                {**e, "area": area}
+                if isinstance(e, dict) and e.get("index") == record
+                else e
+                for e in entries
+            ]
 
 
 def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -> Image:

@@ -296,6 +296,14 @@ Relay controllers' outputs are writable: each output's `area`, logical
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
 names are the `A<area>` keys in `text`.
 
+A sensor's `day_rhythm_areas` are writable; each is also a `day rhythm`
+record in `channels`, so edit either one (or both, to the same area). In
+`sensor.ir`, `preset_fade_s`, `rc5_group` (a letter) and `ramp_down_level`
+are writable. A new ramp-down level is given as its byte, such as `0x65`,
+because System Builder's percentages for it don't follow a simple scale
+(its 30 % is `0x4b`, its 40 % `0x65`). The other IR settings were matched
+by value only, so they're shown but not written yet.
+
 Sensor programs are writable: each set-up preset's `on_motion` and
 `on_no_motion`, and each light band's `actions` (`null` for no action).
 System Builder packs them straight after the preset (or band) records, in

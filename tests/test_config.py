@@ -1228,6 +1228,7 @@ def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
     assert isinstance(sensor_data, dict)
     assert sensor_data["day_rhythm_areas"] == [19, 1, 1, 1, 1]
     assert sensor_data["ir"] == {
+        "rc5_group": "A",
         "enabled": True,
         "preset_fade_s": 2.0,
         "switch_fade_s": 3.0,
@@ -1236,8 +1237,8 @@ def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
         "off_preset": 4,
         "ramp_down_level": "40%",
     }
-    sensor_data["ir"]["preset_fade_s"] = 3.0
-    with pytest.raises(ConfigError, match=r"sensor.ir.preset_fade_s"):
+    sensor_data["ir"]["switch_fade_s"] = 4.0  # matched by value, not placed
+    with pytest.raises(ConfigError, match=r"sensor\.ir\.switch_fade_s"):
         compile_config(data, image)
 
 
@@ -1467,7 +1468,7 @@ def test_lightwash_area_is_also_its_channel_record() -> None:
     data["panel"]["lightwash_area"] = 19  # type: ignore[index]
     assert decode(compile_config(data, image)).channels[2].area == 19  # both
     data["panel"]["lightwash_area"] = 20  # type: ignore[index]
-    with pytest.raises(ConfigError, match="disagrees with the lightwash record"):
+    with pytest.raises(ConfigError, match="disagrees with channel record 2"):
         compile_config(data, image)
 
 
@@ -1504,3 +1505,46 @@ def test_compile_enable_when_panel_disabled() -> None:
     assert changes(image, result) == [Change(0x2189, b"\xfc")]
     shown = _buttons(_document(result))[1]
     assert (shown["flags"], shown["enable_when_panel_disabled"]) == (0xFC, True)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # As System Builder wrote them on hall b3:54 (2026-11-30) and the
+        # pantry sensor (2026-12-01).
+        ("preset_fade_s", 3.0, Change(0x0A14, b"\x01\x2c")),
+        ("ramp_down_level", "0x4b", Change(0x0A21, b"\x4b")),
+        ("rc5_group", "B", Change(0x0A12, b"\x01")),
+    ],
+)
+def test_compile_sensor_ir(key: str, value: object, change: Change) -> None:
+    image = ir_sensor().image()
+    data = _document(image)
+    data["sensor"]["ir"][key] = value  # type: ignore[index]
+    assert changes(image, compile_config(data, image)) == [change]
+
+
+def test_sensor_ir_ramp_down_level_is_given_as_a_byte() -> None:
+    image = ir_sensor().image()
+    data = _document(image)
+    data["sensor"]["ir"]["ramp_down_level"] = "30%"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="give a new level as a byte"):
+        compile_config(data, image)
+    data = _document(image)
+    data["sensor"]["ir"]["rc5_group"] = "b"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="expected a letter"):
+        compile_config(data, image)
+
+
+def test_compile_day_rhythm_areas_in_either_place() -> None:
+    image = ir_sensor().image()
+    record = 0x90 + 0x1C + 14 * 22 + 6
+    data = _document(image)
+    data["sensor"]["day_rhythm_areas"][1] = 20  # type: ignore[index]
+    assert changes(image, compile_config(data, image)) == [Change(record, b"\x14")]
+    data = _document(image)
+    _entry(data, 22)["area"] = 20
+    assert changes(image, compile_config(data, image)) == [Change(record, b"\x14")]
+    data["sensor"]["day_rhythm_areas"][1] = 21  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"day_rhythm_areas\[1\]: 21 disagrees"):
+        compile_config(data, image)

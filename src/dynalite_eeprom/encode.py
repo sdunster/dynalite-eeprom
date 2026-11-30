@@ -21,7 +21,8 @@ Writable so far:
   brightness levels and fade time; the temperature sensor's control, broadcast and
   respond flags, offset, trigger times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
-  the resend inhibit period, each preset's no-motion timeout and whether
+  the resend inhibit period, the IR preset fade, ramp-down level and RC5
+  group, each preset's no-motion timeout and whether
   its actions are enabled, and the light
   detector's settings and band limits (not the number of bands or their
   actions).
@@ -56,6 +57,7 @@ from .devices import (
     PANEL_PROXIMITY_SLOT,
     PANEL_TEMPERATURE_SLOT,
     PRESET_DISABLED,
+    SENSOR_IR_SLOT,
     SENSOR_SETTINGS_SLOT,
     STARTUP_SLOT,
     TEMPERATURE_NO_BROADCAST,
@@ -334,9 +336,28 @@ def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:
         if memory.resend_inhibit_s is not None:
             patch.uint(base + 0x19, memory.resend_inhibit_s, 1, "resend inhibit")
         _put_sensor_presets(patch, base, memory.presets, original.presets)
+    _put_ir(patch, memory, original)
     light = original.sections.get(LIGHT_DETECTOR_SLOT)
     if light is not None and memory.light is not None and original.light is not None:
         _put_light_detector(patch, light.address, memory.light, original.light)
+
+
+def _put_ir(patch: _Patch, memory: Sensor, original: Sensor) -> None:
+    """Write the IR settings System Builder changes have placed.
+
+    The preset fade, the ramp-down level and the RC5 group; the others
+    were matched by value only, so they aren't written yet.
+    """
+    wanted, before = memory.ir, original.ir
+    section = original.sections.get(SENSOR_IR_SLOT)
+    if wanted is None or before is None or section is None or wanted == before:
+        return
+    base = section.address
+    if wanted.preset_fade_ms != before.preset_fade_ms:
+        units = _fade_units(wanted.preset_fade_ms, "IR preset")
+        patch.uint(base + 0x13, units, 3, "IR preset fade")
+    patch.uint(base + 0x21, wanted.ramp_down_level, 1, "IR ramp-down level")
+    patch.uint(base + 0x12, wanted.rc5_group, 1, "IR RC5 group")
 
 
 def _put_sensor_presets(

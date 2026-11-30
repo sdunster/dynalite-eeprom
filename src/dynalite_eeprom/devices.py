@@ -483,7 +483,11 @@ class IRReceiver:
     ramp_wait_ms: int
     off_preset: int
     ramp_down_level: int
-    """"Target level for ramping down", as a level byte (0x4b = 30 %)."""
+    """"Target level for ramping down", as a level byte (System Builder
+    wrote 0x4b for 30 % and 0x65 for 40 %)."""
+    rc5_group: int
+    """"RC5 group" (+0x12): 0 = A, 1 = B (System Builder change,
+    2026-12-01)."""
     raw: bytes
     """The section's 0x30 bytes."""
 
@@ -895,6 +899,7 @@ def _read_ir(image: Image, section: Section) -> IRReceiver:
         ramp_wait_ms=image.u8(base + 0x1C) * FADE_UNIT_MS,
         off_preset=image.u8(base + 0x20),
         ramp_down_level=image.u8(base + 0x21),
+        rc5_group=image.u8(base + 0x12),
         raw=image.read(base, 0x22),
     )
 
