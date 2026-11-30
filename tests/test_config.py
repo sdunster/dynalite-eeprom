@@ -1152,9 +1152,9 @@ def test_compile_panel_temperature() -> None:
     assert memory.temperature is not None
     assert (memory.temperature.broadcast, memory.temperature.flags) == (False, 0xFE)
     settings |= {"broadcast": True, "min_trigger_s": 60, "max_trigger_s": 600}
-    settings["delta_c"] = 0.5
+    settings["delta_c"] = 0.1 + 0.2  # float rounding: 0.30000000000000004
     assert changes(image, compile_config(data, image)) == [
-        Change(0x0E43, b"\x3c\x02\x58\x05")
+        Change(0x0E43, b"\x3c\x02\x58\x03")
     ]
 
 

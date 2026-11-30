@@ -1212,6 +1212,17 @@ def _canonical_listeners(where: Data) -> None:
         return
 
 
+def _canonical_temperature(temperature: Data) -> Data:
+    temperature = dict(temperature)
+    if isinstance(flags := temperature.get("flags"), int):
+        # Bit 1 is shown as `broadcast`.
+        temperature["flags"] = flags & ~TEMPERATURE_NO_BROADCAST
+    if isinstance(delta := temperature.get("delta_c"), float):
+        # Checked to be whole tenths when applied, so 0.1 + 0.2 is fine.
+        temperature["delta_c"] = round(delta, 1)
+    return temperature
+
+
 def _comparable(data: Data, *, targets: bool = False) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
     for key in ("panel", "gateway"):
@@ -1237,11 +1248,8 @@ def _comparable(data: Data, *, targets: bool = False) -> Data:
             panel["buttons"] = _canonical_buttons(panel["buttons"], targets=targets)
         if isinstance(panel.get("tasks"), list):
             panel["tasks"] = _canonical_tasks(panel["tasks"])
-        temperature = panel.get("temperature")
-        if isinstance(temperature, dict) and isinstance(temperature.get("flags"), int):
-            # Bit 1 is shown as `broadcast`.
-            flags = temperature["flags"] & ~TEMPERATURE_NO_BROADCAST
-            panel["temperature"] = {**temperature, "flags": flags}
+        if isinstance(temperature := panel.get("temperature"), dict):
+            panel["temperature"] = _canonical_temperature(temperature)
         result["panel"] = panel
     return result
 
