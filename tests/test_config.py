@@ -1548,3 +1548,131 @@ def test_compile_day_rhythm_areas_in_either_place() -> None:
     data["sensor"]["day_rhythm_areas"][1] = 21  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"day_rhythm_areas\[1\]: 21 disagrees"):
         compile_config(data, image)
+
+
+def _light_sensor(presets: int = 0) -> MemoryBuilder:
+    """A sensor whose light section copies the pantry sensor's (2026-12-01).
+
+    With `presets` closed-loop presets (each as System Builder's default),
+    before the open-loop part.
+    """
+    builder = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000)
+    builder.channels([(5, 0)] * 4)
+    closed, records = 0x0620, 0x0630
+    open_loop = records + 16 * presets
+    builder.section(0x0600, DATA, b"", slot=5, size=open_loop + 0x10 - 0x0600)
+    builder.put(0x0603, b"\xfb\xfc")
+    builder.put(0x060A, bytes.fromhex("05 1e 00 10"))
+    builder.put(0x0610, b"\x06\xfe" + closed.to_bytes(2) + open_loop.to_bytes(2))
+    block = "dc 00 00 55 0f 0a 10 10 c8 c8 30 85 fc ff ff ff"
+    builder.put(closed, bytes.fromhex(block))
+    builder.put(closed + 2, bytes((presets,)))
+    for index in range(presets):
+        record = "fe 00 ff 00 ff 00 ff 00 01 90 02 58 01 b8 ff ff"
+        builder.put(records + 16 * index, bytes.fromhex(record))
+    builder.put(open_loop, b"\xfe\x00\x00" + (17000).to_bytes(2))
+    return builder
+
+
+def test_export_light_settings() -> None:
+    light = _document(_light_sensor(1).image())["sensor"]["light"]  # type: ignore[index]
+    assert {k: light[k] for k in ("reporting", "measurement", "control")} == {
+        "reporting": False,
+        "measurement": True,
+        "control": True,
+    }
+    assert (light["presets_wraparound"], light["proceed_if_level_unknown"]) == (
+        False,
+        True,
+    )
+    assert (light["load_shedding"], light["dead_zone_lux"]) == (True, 100)
+    assert light["day_rhythm_curve"] is None
+    assert light["offset_rows"] == [
+        {"enabled": False, "zero_level_pct": 79, "max_offset_pct": -19},
+        {"enabled": False, "zero_level_pct": 79, "max_offset_pct": 53},
+    ]
+    assert light["closed_loop_presets"] == [
+        {
+            "preset": 1,
+            "enabled": True,
+            "target_lux": 400,
+            "override_preset_level": False,
+            "min_level_pct": 0,
+            "max_level_pct": 100,
+            "switch_off_allowed": True,
+            "switch_off_lux": 600,
+            "switch_on_allowed": True,
+            "switch_on_lux": 440,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        # Each as System Builder wrote it on the pantry sensor (2026-12-01).
+        ({"reporting": True}, [Change(0x0603, b"\xf9")]),
+        ({"measurement": False}, [Change(0x0604, b"\xfd")]),
+        ({"control": False}, [Change(0x0620, b"\xdd")]),
+        ({"presets_wraparound": True}, [Change(0x0620, b"\xde")]),
+        ({"proceed_if_level_unknown": False}, [Change(0x0620, b"\xcc")]),
+        ({"load_shedding": False}, [Change(0x0620, b"\x5c")]),
+        ({"dead_zone_lux": 120}, [Change(0x0625, b"\x0c")]),
+        ({"day_rhythm_curve": 1}, [Change(0x062D, b"\x00")]),
+    ],
+)
+def test_compile_light_settings(edit: Data, expected: list[Change]) -> None:
+    image = _light_sensor().image()
+    data = _document(image)
+    data["sensor"]["light"].update(edit)  # type: ignore[index]
+    result = compile_config(data, image)
+    assert changes(image, result) == expected
+    shown = _document(result)["sensor"]["light"]  # type: ignore[index]
+    assert {k: shown[k] for k in edit} == edit
+
+
+def test_compile_offset_rows() -> None:
+    """As System Builder wrote them (2026-12-01 08:28:58 and 08:33:07)."""
+    image = _light_sensor().image()
+    data = _document(image)
+    rows = data["sensor"]["light"]["offset_rows"]  # type: ignore[index]
+    rows[0].update(enabled=True, max_offset_pct=19)
+    assert changes(image, compile_config(data, image)) == [
+        Change(0x0620, b"\xfc"),
+        Change(0x062C, b"\xfd"),
+    ]
+    rows[0].update(zero_level_pct=90, max_offset_pct=-20)
+    rows[1]["enabled"] = True
+    assert changes(image, compile_config(data, image)) == [
+        Change(0x0628, b"\xe4"),
+        Change(0x062A, b"\x32"),
+        Change(0x062C, b"\xff"),
+    ]
+
+
+def test_compile_closed_loop_presets() -> None:
+    """As System Builder wrote them (2026-12-01 08:05:50 and 08:21:28)."""
+    image = _light_sensor(1).image()
+    data = _document(image)
+    preset = data["sensor"]["light"]["closed_loop_presets"][0]  # type: ignore[index]
+    preset["switch_on_allowed"] = False
+    assert changes(image, compile_config(data, image)) == [Change(0x0631, b"\x04")]
+    preset.update(
+        switch_on_allowed=True,
+        override_preset_level=True,
+        min_level_pct=1,
+        max_level_pct=99,
+        target_lux=401,
+        switch_off_lux=601,
+        switch_on_lux=441,
+    )
+    result = compile_config(data, image)
+    assert changes(image, result) == [
+        Change(0x0630, b"\xfc"),
+        Change(0x0632, b"\xfb\x02"),
+        Change(0x0639, b"\x91"),
+        Change(0x063B, b"\x59"),
+        Change(0x063D, b"\xb9"),
+    ]
+    shown = _document(result)["sensor"]["light"]["closed_loop_presets"][0]  # type: ignore[index]
+    assert (shown["min_level_pct"], shown["max_level_pct"]) == (1, 99)

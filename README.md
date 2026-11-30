@@ -296,6 +296,14 @@ Relay controllers' outputs are writable: each output's `area`, logical
 bytes, such as System Builder's "duplicate" flag, stay as they are). Area
 names are the `A<area>` keys in `text`.
 
+`sensor.light` shows and writes the light detector: `reporting` and
+`measurement`; the closed loop's `control`, `presets_wraparound`,
+`proceed_if_level_unknown`, `load_shedding`, `dead_zone_lux` (steps of 10),
+`day_rhythm_curve` (null, or the curve from 1), the two `offset_rows` and
+each `closed_loop_presets` entry (not how many there are). Levels there are
+whole percentages as System Builder shows them: it writes floor(% x 2.54)
+and shows the byte rounded up, and an unchanged percentage keeps its byte.
+
 A sensor's `day_rhythm_areas` are writable; each is also a `day rhythm`
 record in `channels`, so edit either one (or both, to the same area). In
 `sensor.ir`, `preset_fade_s`, `rc5_group` (a letter) and `ramp_down_level`

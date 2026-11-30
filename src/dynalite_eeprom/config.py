@@ -40,6 +40,7 @@ from .devices import (
     TEMPERATURE_NO_CONTROL,
     CascadeRecord,
     Channel,
+    ClosedLoopPreset,
     DeviceMemory,
     DeviceSettings,
     Gateway,
@@ -48,6 +49,7 @@ from .devices import (
     LightBand,
     LightDetector,
     Listener,
+    OffsetRow,
     Panel,
     RelayController,
     Sensor,
@@ -60,6 +62,7 @@ from .devices import (
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
+from .image import BLANK
 from .link import (
     TASK_SLOT,
     ButtonPrograms,
@@ -73,6 +76,7 @@ from .link import (
 from .listeners import ENTRY_SIZE, format_listener, parse_listener
 from .report import startup_preset_text
 from .syntax import (
+    FULL_LEVEL,
     ProgramSyntaxError,
     assemble,
     format_level,
@@ -122,8 +126,10 @@ sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 day_rhythm_areas, ir preset_fade_s, ramp_down_level (as a byte when
 changed) and rc5_group, each set-up preset's enabled, timeout_s,
 on_motion and on_no_motion
-programs, and the light settings and each band's limits and actions (not
-the number of presets or bands, or enabling a preset that was never set up). Everything
+programs, and the light settings (reporting, measurement, closed-loop
+settings, offset rows and closed_loop_presets) and each band's limits and
+actions (not the number of presets, closed-loop presets or bands, or
+enabling a preset that was never set up). Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
 bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
@@ -350,17 +356,75 @@ def _sensor_preset(
     }
 
 
+def sb_percent(level: int) -> int:
+    """Return a closed-loop level byte as the percentage System Builder shows.
+
+    It writes floor(% x 2.54) and shows the byte rounded up again (99 % is
+    0xfb, 1 % is 0x02, 79 % is 0xc8); 0xFF means no limit, 100 %.
+    """
+    return 100 if level == BLANK else -(-level * 100 // FULL_LEVEL)
+
+
+def _sb_level(item: object, key: str, where: str, before: int) -> int:
+    """Read a percentage as System Builder writes it (unchanged keeps the byte)."""
+    if isinstance(item, dict) and key not in item:
+        return before
+    percent = _int(item, key, where)
+    if percent == sb_percent(before):
+        return before
+    if not 0 <= percent <= 100:
+        msg = f"{where}.{key}: {percent} isn't from 0 to 100"
+        raise ConfigError(msg)
+    return BLANK if percent == 100 else percent * FULL_LEVEL // 100
+
+
+def _offset_row(row: OffsetRow) -> Data:
+    sign = -1 if row.max_offset < 0 else 1
+    return {
+        "enabled": row.enabled,
+        "zero_level_pct": sb_percent(row.zero_level),
+        "max_offset_pct": sign * sb_percent(abs(row.max_offset)),
+    }
+
+
+def _closed_loop_preset(preset: ClosedLoopPreset) -> Data:
+    return {
+        "preset": preset.preset,
+        "enabled": preset.enabled,
+        "target_lux": preset.target_lux,
+        "override_preset_level": preset.override_preset_level,
+        "min_level_pct": sb_percent(preset.min_level),
+        "max_level_pct": sb_percent(preset.max_level),
+        "switch_off_allowed": preset.switch_off_allowed,
+        "switch_off_lux": preset.switch_off_lux,
+        "switch_on_allowed": preset.switch_on_allowed,
+        "switch_on_lux": preset.switch_on_lux,
+    }
+
+
 def _light(
     light: LightDetector, channels: Sequence[Channel], names: AreaNames | None
 ) -> Data:
     return {
+        "reporting": light.reporting,
+        "measurement": light.measurement,
         "reporting_min_s": light.reporting_min_s,
         "reporting_max_s": light.reporting_max_s,
         "reporting_delta_lux": light.reporting_delta_lux,
+        "control": light.control,
+        "presets_wraparound": light.presets_wraparound,
+        "proceed_if_level_unknown": light.proceed_if_level_unknown,
+        "load_shedding": light.load_shedding,
         "closed_loop_update_ms": light.closed_loop_update_ms,
         "switch_off_delay_min": light.switch_off_delay_min,
+        "dead_zone_lux": light.dead_zone_lux,
         "decrement_steps": light.decrement_steps,
         "increment_steps": light.increment_steps,
+        "day_rhythm_curve": light.day_rhythm_curve,
+        "offset_rows": [_offset_row(row) for row in light.offset_rows],
+        "closed_loop_presets": [
+            _closed_loop_preset(p) for p in light.closed_loop_presets
+        ],
         "open_loop_enabled": light.open_loop_enabled,
         "open_loop_update_ms": light.open_loop_update_ms,
         "bands": [
@@ -712,12 +776,124 @@ def _apply_light(light: LightDetector, data: object, path: str) -> LightDetector
                 zip(light.bands, bands_data, strict=True)
             )
         ]
+    flags = {
+        key: _optional_bool(data, key, path, getattr(light, key))
+        for key in (
+            "reporting",
+            "measurement",
+            "control",
+            "presets_wraparound",
+            "proceed_if_level_unknown",
+            "load_shedding",
+        )
+    }
+    curve = light.day_rhythm_curve
+    if isinstance(data, dict) and "day_rhythm_curve" in data:
+        value = data["day_rhythm_curve"]
+        if value is not None:
+            value = _int(data, "day_rhythm_curve", path)
+            if not 1 <= value <= BLANK:
+                msg = f"{path}.day_rhythm_curve: expected null or 1-255, got {value}"
+                raise ConfigError(msg)
+        curve = value
     return replace(
         light,
-        **numbers,
+        reporting_min_s=numbers["reporting_min_s"],
+        reporting_max_s=numbers["reporting_max_s"],
+        reporting_delta_lux=numbers["reporting_delta_lux"],
+        closed_loop_update_ms=numbers["closed_loop_update_ms"],
+        switch_off_delay_min=numbers["switch_off_delay_min"],
+        decrement_steps=numbers["decrement_steps"],
+        increment_steps=numbers["increment_steps"],
+        open_loop_update_ms=numbers["open_loop_update_ms"],
         open_loop_enabled=_bool(data, "open_loop_enabled", path),
         bands=bands,
+        dead_zone_lux=_optional_int(data, "dead_zone_lux", path, light.dead_zone_lux),
+        day_rhythm_curve=curve,
+        offset_rows=_apply_offset_rows(light.offset_rows, data, path),
+        closed_loop_presets=_apply_closed_loop_presets(
+            light.closed_loop_presets, data, path
+        ),
+        reporting=flags["reporting"],
+        measurement=flags["measurement"],
+        control=flags["control"],
+        presets_wraparound=flags["presets_wraparound"],
+        proceed_if_level_unknown=flags["proceed_if_level_unknown"],
+        load_shedding=flags["load_shedding"],
     )
+
+
+def _apply_offset_rows(
+    rows: list[OffsetRow], data: object, path: str
+) -> list[OffsetRow]:
+    items = data.get("offset_rows") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) != len(rows):
+        return rows  # left out, or a different number: reported when compared
+    result = []
+    for index, (row, item) in enumerate(zip(rows, items, strict=True)):
+        where = f"{path}.offset_rows[{index}]"
+        magnitude = abs(row.max_offset)
+        offset = (
+            _int(item, "max_offset_pct", where)
+            if isinstance(item, dict) and ("max_offset_pct" in item)
+            else None
+        )
+        if offset is not None:
+            sign = -1 if offset < 0 else 1
+            magnitude = _sb_level(
+                {"pct": abs(offset)}, "pct", f"{where}.max_offset_pct", magnitude
+            )
+            signed = sign * magnitude
+        else:
+            signed = row.max_offset
+        result.append(
+            replace(
+                row,
+                enabled=_optional_bool(item, "enabled", where, row.enabled),
+                zero_level=_sb_level(item, "zero_level_pct", where, row.zero_level),
+                max_offset=signed,
+            )
+        )
+    return result
+
+
+def _apply_closed_loop_presets(
+    presets: list[ClosedLoopPreset], data: object, path: str
+) -> list[ClosedLoopPreset]:
+    items = data.get("closed_loop_presets") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) != len(presets):
+        return presets  # left out, or a different number: reported when compared
+    result = []
+    for index, (preset, item) in enumerate(zip(presets, items, strict=True)):
+        where = f"{path}.closed_loop_presets[{index}]"
+        changes = {
+            key: _optional_bool(item, key, where, getattr(preset, key))
+            for key in (
+                "enabled",
+                "override_preset_level",
+                "switch_off_allowed",
+                "switch_on_allowed",
+            )
+        }
+        lux = {
+            key: _optional_int(item, key, where, getattr(preset, key))
+            for key in ("target_lux", "switch_off_lux", "switch_on_lux")
+        }
+        result.append(
+            replace(
+                preset,
+                enabled=changes["enabled"],
+                override_preset_level=changes["override_preset_level"],
+                switch_off_allowed=changes["switch_off_allowed"],
+                switch_on_allowed=changes["switch_on_allowed"],
+                target_lux=lux["target_lux"],
+                switch_off_lux=lux["switch_off_lux"],
+                switch_on_lux=lux["switch_on_lux"],
+                min_level=_sb_level(item, "min_level_pct", where, preset.min_level),
+                max_level=_sb_level(item, "max_level_pct", where, preset.max_level),
+            )
+        )
+    return result
 
 
 def _apply_band(band: LightBand, item: object, where: str) -> LightBand:

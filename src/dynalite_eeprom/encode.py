@@ -24,7 +24,8 @@ Writable so far:
   the resend inhibit period, the IR preset fade, ramp-down level and RC5
   group, each preset's no-motion timeout and whether
   its actions are enabled, and the light
-  detector's settings and band limits (not the number of bands or their
+  detector's settings, closed-loop settings, offset rows and presets (not
+  their number), and band limits (not the number of bands or their
   actions).
 """
 
@@ -41,7 +42,9 @@ from .devices import (
     CHANNEL_JOIN_OFFSET,
     CHANNEL_RECORD,
     CHANNEL_SLOT,
+    CLOSED_LOOP_PRESET,
     CLOSED_LOOP_UNIT_MS,
+    DEAD_ZONE_UNIT_LUX,
     DEVICE_SETTINGS_SLOT,
     DYNET1_DEFAULT,
     FADE_UNIT_MS,
@@ -53,6 +56,7 @@ from .devices import (
     LIGHTWASH_DISABLED,
     MOTION_LED_BIT,
     NO_REQUESTS,
+    OFFSET_POSITIVE,
     PANEL_LIGHTWASH_SLOT,
     PANEL_PROXIMITY_SLOT,
     PANEL_TEMPERATURE_SLOT,
@@ -60,6 +64,8 @@ from .devices import (
     SENSOR_IR_SLOT,
     SENSOR_SETTINGS_SLOT,
     STARTUP_SLOT,
+    SWITCH_OFF_DENIED,
+    SWITCH_ON_DENIED,
     TEMPERATURE_NO_BROADCAST,
     TEMPERATURE_NO_CONTROL,
     TEMPERATURE_RECORD,
@@ -384,6 +390,53 @@ def _put_sensor_presets(
         patch.uint(record + 1, timeout, 2, "preset timeout")
 
 
+def _put_closed_loop(
+    patch: _Patch, base: int, closed: int, light: LightDetector, original: LightDetector
+) -> None:
+    """Write the light settings System Builder's changes placed (2026-12-01)."""
+    patch.bit(base + 3, 0x02, not light.reporting)
+    patch.bit(base + 4, 0x01, not light.measurement)
+    patch.bit(closed, 0x01, not light.control)
+    patch.bit(closed, 0x02, light.presets_wraparound)
+    patch.bit(closed, 0x10, light.proceed_if_level_unknown)
+    patch.bit(closed, 0x80, light.load_shedding)
+    if light.dead_zone_lux != original.dead_zone_lux:
+        units, remainder = divmod(light.dead_zone_lux, DEAD_ZONE_UNIT_LUX)
+        if remainder:
+            msg = f"dead zone: must be a multiple of {DEAD_ZONE_UNIT_LUX} lux"
+            raise EncodeError(msg)
+        patch.uint(closed + 5, units, 1, "dead zone")
+    if light.day_rhythm_curve != original.day_rhythm_curve:
+        curve = BLANK if light.day_rhythm_curve is None else light.day_rhythm_curve - 1
+        patch.uint(closed + 0x0D, curve, 1, "day rhythm curve")
+    for n, (row, before) in enumerate(
+        zip(light.offset_rows, original.offset_rows, strict=False)
+    ):
+        patch.bit(closed + 0x0C, 1 << n, row.enabled)
+        patch.uint(closed + 8 + n, row.zero_level, 1, f"offset row {n + 2} zero level")
+        if row.max_offset != before.max_offset:
+            what = f"offset row {n + 2} max offset"
+            patch.uint(closed + 0x0A + n, abs(row.max_offset), 1, what)
+            if row.max_offset:
+                patch.bit(closed, OFFSET_POSITIVE << n, row.max_offset > 0)
+    for preset, old in zip(
+        light.closed_loop_presets, original.closed_loop_presets, strict=False
+    ):
+        if preset == old:
+            continue
+        at = closed + 0x10 + CLOSED_LOOP_PRESET * (old.preset - 1)
+        what = f"closed-loop preset {old.preset}"
+        patch.bit(at, 0x01, not preset.enabled)
+        patch.bit(at, 0x02, not preset.override_preset_level)
+        patch.bit(at + 1, SWITCH_OFF_DENIED, not preset.switch_off_allowed)
+        patch.bit(at + 1, SWITCH_ON_DENIED, not preset.switch_on_allowed)
+        patch.uint(at + 2, preset.max_level, 1, f"{what} max level")
+        patch.uint(at + 3, preset.min_level, 1, f"{what} min level")
+        patch.uint(at + 8, preset.target_lux, 2, f"{what} target")
+        patch.uint(at + 10, preset.switch_off_lux, 2, f"{what} switch-off threshold")
+        patch.uint(at + 12, preset.switch_on_lux, 2, f"{what} switch-on threshold")
+
+
 def _put_light_detector(
     patch: _Patch, base: int, light: LightDetector, original: LightDetector
 ) -> None:
@@ -400,6 +453,7 @@ def _put_light_detector(
     patch.uint(closed + 4, light.switch_off_delay_min, 1, "switch-off delay")
     patch.uint(closed + 6, light.decrement_steps, 1, "decrement steps")
     patch.uint(closed + 7, light.increment_steps, 1, "increment steps")
+    _put_closed_loop(patch, base, closed, light, original)
     patch.bit(open_loop, 0x01, not light.open_loop_enabled)
     patch.uint(open_loop + 3, light.open_loop_update_ms, 2, "open-loop update")
     for index, band in enumerate(light.bands[: len(original.bands)]):

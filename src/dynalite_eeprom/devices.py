@@ -446,6 +446,43 @@ class LightBand:
 
 
 @dataclass(frozen=True, slots=True)
+class OffsetRow:
+    """A closed-loop offset row: a second or third channel kept at an offset.
+
+    System Builder's "Second/Third Offset Row" (pantry sensor, 2026-12-01).
+    """
+
+    enabled: bool
+    zero_level: int
+    """"Channel zero offset level", a 0-254 level byte."""
+    max_offset: int
+    """"Channel max row offset", a signed 0-254 level (the sign is a flag)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedLoopPreset:
+    """One preset of the closed-loop light control table (16 bytes).
+
+    Placed by System Builder changes on the pantry sensor (2026-12-01).
+    Bytes 4-7 (``ff 00 ff 00``) and 14-15 aren't known.
+    """
+
+    preset: int
+    """Numbered from 1."""
+    enabled: bool
+    override_preset_level: bool
+    switch_off_allowed: bool
+    switch_on_allowed: bool
+    max_level: int
+    """A 0-254 level byte, 0xFF for no limit (100 %)."""
+    min_level: int
+    target_lux: int
+    switch_off_lux: int
+    switch_on_lux: int
+    raw: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class LightDetector:
     """A sensor's light detector settings (the light section, slot 5).
 
@@ -464,6 +501,25 @@ class LightDetector:
     open_loop_enabled: bool
     open_loop_update_ms: int
     bands: list[LightBand]
+    reporting: bool = False
+    """"Reporting" (light section +3 bit 1 clear)."""
+    measurement: bool = True
+    """"Light measurement" (+4 bit 0 clear)."""
+    control: bool = True
+    """Closed loop "Light Control" (closed-loop flags bit 0 clear)."""
+    presets_wraparound: bool = False
+    """Closed-loop flags bit 1."""
+    proceed_if_level_unknown: bool = True
+    """Closed-loop flags bit 4."""
+    load_shedding: bool = True
+    """Closed-loop flags bit 7."""
+    dead_zone_lux: int = 0
+    """In 10 lux units in memory (closed loop +5)."""
+    day_rhythm_curve: int | None = None
+    """"Day Rhythm default curve", numbered from 1 (closed loop +0x0D,
+    from 0), or None when disabled (0xFF)."""
+    offset_rows: list[OffsetRow] = field(default_factory=list)
+    closed_loop_presets: list[ClosedLoopPreset] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -931,6 +987,13 @@ def _read_sensor_presets(image: Image, settings: Section) -> list[SensorPreset]:
 
 CLOSED_LOOP_UNIT_MS: Final = 200
 BAND_RECORD: Final = 6
+CLOSED_LOOP_PRESET: Final = 16
+DEAD_ZONE_UNIT_LUX: Final = 10
+OFFSET_POSITIVE: Final = 0x20
+"""Closed-loop flags bit 5 (second row) and 6 (third): the max row offset is
+positive. Bit 5 seen in a System Builder change; bit 6 inferred."""
+SWITCH_OFF_DENIED: Final = 0x02
+SWITCH_ON_DENIED: Final = 0x04
 
 
 def _read_light_detector(image: Image, section: Section) -> LightDetector:
@@ -956,7 +1019,47 @@ def _read_light_detector(image: Image, section: Section) -> LightDetector:
                 actions=_program_at(image, pointer, section.end),
             )
         )
+    flags = image.u8(closed)
+    curve = image.u8(closed + 0x0D)
+    rows = image.u8(closed + 0x0C)
+    offset_rows = [
+        OffsetRow(
+            enabled=bool(rows & 1 << n),
+            zero_level=image.u8(closed + 8 + n),
+            max_offset=image.u8(closed + 0x0A + n)
+            * (1 if flags & (OFFSET_POSITIVE << n) else -1),
+        )
+        for n in range(2)
+    ]
+    presets = []
+    for index in range(image.u16(closed + 1)):
+        raw = image.read(closed + 0x10 + CLOSED_LOOP_PRESET * index, CLOSED_LOOP_PRESET)
+        presets.append(
+            ClosedLoopPreset(
+                preset=index + 1,
+                enabled=not raw[0] & 0x01,
+                override_preset_level=not raw[0] & 0x02,
+                switch_off_allowed=not raw[1] & SWITCH_OFF_DENIED,
+                switch_on_allowed=not raw[1] & SWITCH_ON_DENIED,
+                max_level=raw[2],
+                min_level=raw[3],
+                target_lux=int.from_bytes(raw[8:10]),
+                switch_off_lux=int.from_bytes(raw[10:12]),
+                switch_on_lux=int.from_bytes(raw[12:14]),
+                raw=raw,
+            )
+        )
     return LightDetector(
+        reporting=not image.u8(base + 3) & 0x02,
+        measurement=not image.u8(base + 4) & 0x01,
+        control=not flags & 0x01,
+        presets_wraparound=bool(flags & 0x02),
+        proceed_if_level_unknown=bool(flags & 0x10),
+        load_shedding=bool(flags & 0x80),
+        dead_zone_lux=image.u8(closed + 5) * DEAD_ZONE_UNIT_LUX,
+        day_rhythm_curve=None if curve == BLANK else curve + 1,
+        offset_rows=offset_rows,
+        closed_loop_presets=presets,
         reporting_min_s=image.u8(base + 0x0A),
         reporting_max_s=image.u8(base + 0x0B),
         reporting_delta_lux=image.u16(base + 0x0C),
