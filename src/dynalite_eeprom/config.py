@@ -452,6 +452,15 @@ def _sensor(memory: Sensor, names: AreaNames | None) -> Data:
         else _light(memory.light, channels, names),
         "day_rhythm_areas": memory.day_rhythm_areas,
         "ir": None if memory.ir is None else _ir(memory.ir),
+        "metrics": [
+            Inline(
+                type=metric.name,
+                detection_s=metric.detection_s,
+                reporting_s=metric.reporting_s,
+                update_s=metric.update_s,
+            )
+            for metric in memory.metrics
+        ],
     }
 
 

@@ -312,6 +312,10 @@ because System Builder's percentages for it don't follow a simple scale
 (its 30 % is `0x4b`, its 40 % `0x65`). The other IR settings were matched
 by value only, so they're shown but not written yet.
 
+`sensor.metrics` lists the statistics a sensor reports on the bus
+(System Builder's Metrics tab: type, detection and reporting periods),
+read-only for now.
+
 Sensor programs are writable: each set-up preset's `on_motion` and
 `on_no_motion`, and each light band's `actions` (`null` for no action).
 System Builder packs them straight after the preset (or band) records, in

@@ -30,6 +30,7 @@ from dynalite_eeprom.config import (
 )
 from dynalite_eeprom.devices import SENSOR_SETTINGS_SLOT, button_records
 from dynalite_eeprom.functions import expand
+from dynalite_eeprom.report import render
 from dynalite_eeprom.site import AreaName
 
 from .builder import DATA, END, MemoryBuilder, recall
@@ -1706,3 +1707,27 @@ def test_compile_closed_loop_presets() -> None:
     ]
     shown = _document(result)["sensor"]["light"]["closed_loop_presets"][0]  # type: ignore[index]
     assert (shown["min_level_pct"], shown["max_level_pct"]) == (1, 99)
+
+
+def test_export_sensor_metrics() -> None:
+    """A Motion Event Count, as System Builder added it (pantry sensor, 2026-12-01)."""
+    builder = sensor()
+    metric = bytes.fromhex("ff 00 13 01 2c 0e 10 01 2c") + b"\xff" * 7
+    builder.section(0x1B00, DATA, b"", slot=8, size=0x30)
+    builder.put(0x1B10, b"\x01\xff\x00\x01").put(0x1B20, metric)
+    image = builder.image()
+    data = _document(image)
+    assert data["sensor"]["metrics"] == [  # type: ignore[index]
+        {
+            "type": "motion event count",
+            "detection_s": 300,
+            "reporting_s": 3600,
+            "update_s": 300,
+        }
+    ]
+    assert "metric: motion event count, detection 300 s, reporting every 3600 s" in (
+        render(decode(image)).splitlines()
+    )
+    data["sensor"]["metrics"] = []  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"sensor\.metrics"):
+        compile_config(data, image)

@@ -61,6 +61,11 @@ PRESET_DISABLED: Final = 0x01
 """Sensor preset flags bit 0: set when the preset's actions are disabled."""
 SENSOR_CASCADING_SLOT: Final = 17
 SENSOR_IR_SLOT: Final = 6
+SENSOR_METRICS_SLOT: Final = 8
+"""A sensor's Metrics list: a count at +0x12, 16-byte records from +0x20."""
+METRIC_RECORD: Final = 16
+METRIC_TYPES: Final = {0x13: "motion event count"}
+"""Metric types seen: System Builder's "Motion Event Count" (2026-12-01)."""
 DEVICE_SETTINGS_SLOT: Final = 1
 """Panels', sensors' and relay controllers' device settings (0x33 bytes)."""
 DEVICE_SETTINGS_SIZE: Final = 0x33
@@ -523,6 +528,30 @@ class LightDetector:
 
 
 @dataclass(frozen=True, slots=True)
+class Metric:
+    """One entry of a sensor's Metrics list (System Builder's Metrics tab).
+
+    ``ff TYPE16 DETECTION16 REPORTING16 UPDATE16``, times in seconds.
+    Placed by adding one in System Builder on the pantry sensor (2026-12-01).
+    """
+
+    type: int
+    detection_s: int
+    """"Detection period"."""
+    reporting_s: int
+    """"Reporting period"."""
+    update_s: int
+    """The "update interval" System Builder's description shows (it was the
+    detection period in the one example)."""
+    raw: bytes
+
+    @property
+    def name(self) -> str:
+        """The metric type's name, or its number."""
+        return METRIC_TYPES.get(self.type, f"type 0x{self.type:02x}")
+
+
+@dataclass(frozen=True, slots=True)
 class IRReceiver:
     """A sensor's IR receiver settings (slot 6, System Builder's IR Settings).
 
@@ -564,6 +593,8 @@ class Sensor(DeviceMemory):
     day_rhythm_areas: list[int] = field(default_factory=list)
     """The areas of "Rhythm Receive" day rhythms 1-5 (channel records
     21-25; 1 = unassigned)."""
+    metrics: list[Metric] = field(default_factory=list)
+    """Statistics the sensor reports on the bus (DyNet 2 metric data)."""
 
 
 @dataclass(slots=True, kw_only=True)
@@ -928,8 +959,26 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
         memory.light = _read_light_detector(image, light)
     if (ir := memory.sections.get(SENSOR_IR_SLOT)) is not None:
         memory.ir = _read_ir(image, ir)
+    if (metrics := memory.sections.get(SENSOR_METRICS_SLOT)) is not None:
+        memory.metrics = _read_metrics(image, metrics)
     if len(memory.channels) > DAY_RHYTHM_RECORDS[-1]:
         memory.day_rhythm_areas = [memory.channels[i].area for i in DAY_RHYTHM_RECORDS]
+
+
+def _read_metrics(image: Image, section: Section) -> list[Metric]:
+    metrics = []
+    for index in range(image.u16(section.address + 0x12)):
+        raw = image.read(section.address + 0x20 + METRIC_RECORD * index, METRIC_RECORD)
+        metrics.append(
+            Metric(
+                type=int.from_bytes(raw[1:3]),
+                detection_s=int.from_bytes(raw[3:5]),
+                reporting_s=int.from_bytes(raw[5:7]),
+                update_s=int.from_bytes(raw[7:9]),
+                raw=raw,
+            )
+        )
+    return metrics
 
 
 def level_percent(level: int) -> int:

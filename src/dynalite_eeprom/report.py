@@ -294,6 +294,11 @@ def _sensor(memory: Sensor) -> list[str]:
         f"resend inhibit: {memory.resend_inhibit_s} s",
         f"motion LED: {led}",
     ]
+    lines.extend(
+        f"metric: {m.name}, detection {m.detection_s} s, reporting every "
+        f"{m.reporting_s} s"
+        for m in memory.metrics
+    )
     if memory.ir is not None:
         ir = memory.ir
         lines.append(
