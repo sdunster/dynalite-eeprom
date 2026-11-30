@@ -167,7 +167,7 @@ class Indicator:
     An 8-byte record: ``7f MODE 11 00 fe OPTION P P``. System Builder sets
     MODE, OPTION and P from the button's function (see `INDICATOR_DEFAULTS`
     in `config`). Byte 0 holds flags (see `led` and `lights`), bytes 2 and 4
-    the brightness levels; byte 3 (0x00 everywhere) is unknown.
+    the brightness levels, byte 3 the LED fade time.
     """
 
     number: int
@@ -195,6 +195,9 @@ class Indicator:
     toggle or ramp it's the off preset. Byte 7 is the same on every button
     but one custom one."""
     raw: bytes
+    fade_ms: int = 0
+    """Byte 3: the LED fade time in 10 ms units (System Builder's 1.5 s
+    wrote 0x96, 2026-12-01). 0 on every button at the test site."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -708,6 +711,7 @@ def _read_indicators(image: Image, section: Section) -> list[Indicator]:
                 option=raw[5],
                 preset=None if raw[6] == 0xFF else raw[6] + 1,
                 raw=raw,
+                fade_ms=raw[3] * FADE_UNIT_MS,
             )
         )
     return indicators

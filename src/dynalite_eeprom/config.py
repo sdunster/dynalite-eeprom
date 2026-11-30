@@ -107,7 +107,7 @@ sensors the start-up preset), relay outputs' area, channel
 and join,
 panel buttons (label, flags, and a
 `function` or `events` programs), panel indicators (mode, preset, led,
-lights and brightness levels; a
+lights, brightness levels and fade_s; a
 button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and
@@ -293,6 +293,7 @@ def _indicators(indicators: Sequence[Indicator]) -> list[Data]:
             "lights": indicator.lights,
             "active_level": format_level(indicator.active_level),
             "inactive_level": format_level(indicator.inactive_level),
+            "fade_s": indicator.fade_ms / 1000,
         }
         for indicator in indicators
     ]
@@ -929,7 +930,16 @@ def _follow_functions(memory: Panel, buttons: list[object]) -> None:
 
 
 INDICATOR_KEYS: Final = frozenset(
-    {"number", "mode", "preset", "led", "lights", "active_level", "inactive_level"}
+    {
+        "number",
+        "mode",
+        "preset",
+        "led",
+        "lights",
+        "active_level",
+        "inactive_level",
+        "fade_s",
+    }
 )
 
 
@@ -974,6 +984,7 @@ def _edit_indicators(memory: Panel, original: list[Indicator], items: object) ->
             lights=_bool(item, "lights", where),
             active_level=_level(item, "active_level", where),
             inactive_level=_level(item, "inactive_level", where),
+            fade_ms=_milliseconds(item, "fade_s", where, before.fade_ms),
         )
 
 
@@ -1005,6 +1016,17 @@ def _tenths(data: object, key: str, where: str, default: int) -> int:
         msg = f"{where}.{key}: must be a multiple of 0.1 °C, got {value!r}"
         raise ConfigError(msg)
     return tenths
+
+
+def _milliseconds(data: object, key: str, where: str, default: int) -> int:
+    """Return a time given in seconds as whole milliseconds (or `default`)."""
+    if isinstance(data, dict) and key not in data:
+        return default
+    value = _get(data, key, where)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        msg = f"{where}.{key}: expected a number of seconds, got {value!r}"
+        raise ConfigError(msg)
+    return round(value * 1000)
 
 
 def _optional_bool(data: object, key: str, path: str, default: bool) -> bool:  # noqa: FBT001

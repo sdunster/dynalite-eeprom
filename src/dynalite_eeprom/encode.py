@@ -17,8 +17,8 @@ Writable so far:
 - panels: the proximity timeout, Lightwash on or off, the start-up preset,
   area zero transmit, default to DyNet2 and area link for optional
   opcodes; sensors: the start-up preset;
-- panels: each button indicator's mode, option byte, preset, LED flags and
-  brightness levels; the temperature sensor's control, broadcast and
+- panels: each button indicator's mode, option byte, preset, LED flags,
+  brightness levels and fade time; the temperature sensor's control, broadcast and
   respond flags, offset, trigger times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
   the resend inhibit period, each preset's no-motion timeout and whether
@@ -43,6 +43,7 @@ from .devices import (
     CLOSED_LOOP_UNIT_MS,
     DEVICE_SETTINGS_SLOT,
     DYNET1_DEFAULT,
+    FADE_UNIT_MS,
     INDICATOR_LIGHTS,
     INDICATOR_RECORD,
     INDICATOR_SLOT,
@@ -203,6 +204,8 @@ def _put_indicators(
         for offset, name in INDICATOR_BYTES:
             if (value := getattr(indicator, name)) != getattr(before, name):
                 patch.uint(at + offset, value, 1, f"{what} {name.replace('_', ' ')}")
+        if indicator.fade_ms != before.fade_ms:
+            patch.uint(at + 3, _fade_units(indicator.fade_ms, what), 1, f"{what} fade")
         if indicator.preset != before.preset:
             if before.raw[6] != before.raw[7]:
                 msg = f"{what}: can't change the preset: bytes 6 and 7 differ"
@@ -297,6 +300,15 @@ def _put_panel_temperature(patch: _Patch, memory: Panel, original: Panel) -> Non
     patch.uint(base + 1, wanted.min_trigger_s, 2, "temperature minimum trigger")
     patch.uint(base + 3, wanted.max_trigger_s, 2, "temperature maximum trigger")
     patch.uint(base + 5, wanted.delta_tenths, 1, "temperature delta")
+
+
+def _fade_units(fade_ms: int, what: str) -> int:
+    """Return a fade time in the 10 ms units devices store."""
+    units, remainder = divmod(fade_ms, FADE_UNIT_MS)
+    if remainder:
+        msg = f"{what} fade: must be a multiple of {FADE_UNIT_MS} ms"
+        raise EncodeError(msg)
+    return units
 
 
 def _indicator_preset(preset: int | None, what: str) -> int:

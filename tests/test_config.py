@@ -694,6 +694,7 @@ INDICATOR_LEVELS: Final[Data] = {
     "lights": True,
     "active_level": "100%",
     "inactive_level": "0x11",
+    "fade_s": 0.0,
 }
 """What every indicator in these tests has besides its mode and preset."""
 
@@ -845,6 +846,13 @@ def test_indicator_edit() -> None:
         ({"lights": False}, "7e 30 11 00 fe ff 01 01"),
         ({"active_level": "50%", "inactive_level": 0}, "7f 30 00 00 7f ff 01 01"),
         ({"inactive_level": "0x20"}, "7f 30 20 00 fe ff 01 01"),
+        # The bytes System Builder wrote for a 1.5 s fade, 99 % and 6 %
+        # (pantry, 2026-12-01). Its percentages for these levels aren't
+        # this package's linear ones: 99 % is 0xfd, not 0xfb.
+        (
+            {"fade_s": 1.5, "active_level": "0xfd", "inactive_level": "0x0f"},
+            "7f 30 0f 96 fd ff 01 01",
+        ),
     ],
 )
 def test_indicator_led_and_level_edits(changes: Data, record: str) -> None:
@@ -1460,4 +1468,15 @@ def test_lightwash_area_is_also_its_channel_record() -> None:
     assert decode(compile_config(data, image)).channels[2].area == 19  # both
     data["panel"]["lightwash_area"] = 20  # type: ignore[index]
     with pytest.raises(ConfigError, match="disagrees with the lightwash record"):
+        compile_config(data, image)
+
+
+def test_indicator_fade_must_fit() -> None:
+    image = _indicator_panel().image()
+    data = _document(image)
+    data["panel"]["indicators"][1]["fade_s"] = 0.005  # type: ignore[index]
+    with pytest.raises(ConfigError, match="multiple of 10 ms"):
+        compile_config(data, image)
+    data["panel"]["indicators"][1]["fade_s"] = 2.56  # type: ignore[index]
+    with pytest.raises(ConfigError, match="fade: 256 doesn't fit"):
         compile_config(data, image)

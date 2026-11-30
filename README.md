@@ -232,8 +232,11 @@ Each indicator also shows, writable: `led` (System Builder's "LED"
 setting), `lights` (byte 0 bit 0: when it's false the indicator never
 lights, and System Builder doesn't show this bit), and `active_level` and
 `inactive_level`, the brightness while active and inactive (System Builder
-gives `100%` and 7 %, stored as `0x11`). Levels are written like program
-levels: a percentage where it's exact, otherwise the raw byte.
+gives `100%` and 7 %, stored as `0x11`), and `fade_s`, the LED's fade time
+(0 to 2.55 s, in steps of 10 ms). Levels are written like program levels: a
+percentage where it's exact, otherwise the raw byte. System Builder's own
+percentages for these levels aren't linear (its 99 % is `0xfd`), so copy
+its bytes rather than its percentages.
 
 Panel tasks are writable too: `panel.tasks` lists each task's number (1-64)
 and program, and unlisted tasks are left empty. They're laid out as System
