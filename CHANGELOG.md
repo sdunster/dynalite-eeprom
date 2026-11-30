@@ -1,16 +1,49 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-01)
 
-- Sensors' start-up preset (slot 23 +5), IR receiver settings (slot 6:
-  System Builder's IR Settings fades, ramp wait, off preset and ramp-down
-  level) and Rhythm Receive day rhythm areas (channel records 21-25) are
-  decoded, from a controlled System Builder change: `sensor.startup_preset`,
-  `sensor.ir` and `sensor.day_rhythm_areas` in the YAML (read-only), new
-  `IRReceiver` and `devices.level_percent`, and lines in `show`. Documents
-  exported before don't have these keys, so export again before editing a
-  sensor.
+Most of what System Builder shows for panels and sensors is now decoded,
+and most of it writable, from controlled System Builder changes on the
+test site (each written and reverted, captured on the bus). The YAML
+gains keys, so this is a minor release. Documents exported by 0.4.x still
+compile, to the same bytes.
 
+- **Documents can leave settings out.** A key a document doesn't have now
+  means "leave it as it is", so files exported by an older version (which
+  show less) still compile. `check` still lists such settings, as only on
+  the device; export again to get the new keys.
+- **Channel records:** each `channels` entry shows its `join` (byte 9) and,
+  where known, a read-only `role` (panels: native, lightwash, temperature;
+  sensors: motion, light and its offset rows, IR temperature, day rhythms).
+  Area, channel and join are writable on every device type, sensors
+  included. Relay outputs show and write `join` too.
+- **`settings`** (new, panels, sensors and relay controllers):
+  `startup_preset` (`previous`, `panic` or a preset), `start_delay_s`
+  (read-only), `area_zero_transmit`, `default_dynet2` and
+  `area_link_optional_opcodes`. Writable on panels; on sensors only the
+  start-up preset; read-only on relay controllers.
+- **Panels:** `temperature` gains `control`, `respond` and `offset_c`
+  (0 to 12.7 °C written; negative offsets are shown but refused for now),
+  and `broadcast`, `min_trigger_s`, `max_trigger_s` and `delta_c` are
+  writable. `proximity_timeout_s`, `lightwash` and `lightwash_area` are
+  writable (the Lightwash area is also its channel record: edit either).
+  Indicators gain a writable `fade_s` (LED fade time). Buttons show and
+  write `enable_when_panel_disabled`, and a function's `dynet_mute: true`
+  (System Builder's "DyNet mute": bit 5 of the program byte shown as `J=`,
+  which is a flags byte, not the join) replaces `join: 0xdf`. Tested on
+  hardware: respond off and DyNet mute.
+- **Sensors:** `sensor.ir` (fades, ramp wait, off preset, ramp-down level,
+  and the new `rc5_group`) and `sensor.day_rhythm_areas` are decoded; the
+  day rhythm areas, IR preset fade, ramp-down level (given as a byte when
+  changed) and RC5 group are writable. `sensor.light` gains `reporting`,
+  `measurement`, the closed loop's `control`, `presets_wraparound`,
+  `proceed_if_level_unknown`, `load_shedding`, `dead_zone_lux` and
+  `day_rhythm_curve`, the two `offset_rows` and `closed_loop_presets`, all
+  writable (not the number of closed-loop presets). A preset's `enabled` is
+  writable as System Builder's "disable actions", keeping its programs, and
+  a never-used preset can be set up (`enabled: true`, `timeout_s` and its
+  programs). `sensor.metrics` lists the Metrics tab, read-only. Tested on
+  hardware: reporting and setting up a preset.
 - Buttons that start, stop, pause or resume a task on another device (a
   PDEG, say) show as the `TaskControl` function: `{name: TaskControl,
   device: 0xdc, box: 90, task: 2, action: start}`, System Builder's
@@ -18,6 +51,7 @@
   the indicator System Builder gives it (none). Such buttons' YAML changes
   from `events` to `function`; a document with the old `events` still
   compiles to the same bytes, and `check` doesn't count the difference.
+- Fix: a `delta_c` with float rounding error (0.1 + 0.2) was refused.
 
 ## 0.4.1 (2026-11-30)
 
