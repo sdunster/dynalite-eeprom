@@ -33,9 +33,12 @@ from .devices import (
     CASCADE_FLAGS,
     DAY_RHYTHM_RECORDS,
     LIGHTWASH_RECORD,
+    METRIC_RECORD,
+    METRIC_TYPES,
     PANIC_PRESET,
     PRESET_DISABLED,
     PREVIOUS_PRESET,
+    SENSOR_METRICS_SLOT,
     TEMPERATURE_NO_BROADCAST,
     TEMPERATURE_NO_CONTROL,
     CascadeRecord,
@@ -63,7 +66,7 @@ from .devices import (
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
-from .image import BLANK, Image
+from .image import BLANK, NO_POINTER, Image
 from .link import (
     TASK_SLOT,
     ButtonPrograms,
@@ -73,6 +76,9 @@ from .link import (
     link_sensor_presets,
     link_tasks,
     link_text,
+    resize_closed_loop_presets,
+    resize_light_bands,
+    resize_sensor_presets,
 )
 from .listeners import ENTRY_SIZE, format_listener, parse_listener
 from .report import startup_preset_text
@@ -86,7 +92,7 @@ from .syntax import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from datetime import datetime
 
     from .devices import Button, Channel
@@ -128,10 +134,11 @@ preset's enabled (a never-used one is set up when enabled), timeout_s,
 on_motion and on_no_motion
 programs, and the light settings (reporting, measurement, closed-loop
 settings, offset rows and closed_loop_presets) and each band's limits and
-actions (not the number of presets, closed-loop presets or bands), and
-area_cascading timeouts, heartbeats and same-length programs. Everything
-else is shown for reference: compiling refuses changes to it, and keeps the
-bytes it doesn't understand as they were. Programs are in System Builder's
+actions; presets, bands, closed-loop presets and metrics can be added or
+removed at the end; and area_cascading timeouts, heartbeats and
+same-length programs. Everything else is shown for reference: compiling
+refuses changes to it, and keeps the bytes it doesn't understand as they
+were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
 lc, the logical channel record it acts on.\
 """
@@ -1876,6 +1883,112 @@ def _comparable(data: Data, *, targets: bool = False) -> Data:
     return result
 
 
+def _length(data: object, *path: str) -> int | None:
+    """Return the length of the list at `path` in the document, if there is one."""
+    found, value = _at(data, path)
+    return len(value) if found and isinstance(value, list) else None
+
+
+def _resized(image: Image, data: Data) -> Image:
+    """Give a sensor the number of presets, bands and closed-loop presets asked for.
+
+    Each list the document gives that's longer or shorter than the device's
+    resizes it first (new entries blank, or System Builder's defaults), so
+    the document's entries then apply to it as usual.
+    """
+    memory = decode(image)
+    if not isinstance(memory, Sensor):
+        return image
+    steps: list[tuple[int | None, int, Callable[[Image, int], Image]]] = []
+    if memory.light is not None:
+        steps += [
+            (
+                _length(data, "sensor", "light", "closed_loop_presets"),
+                len(memory.light.closed_loop_presets),
+                resize_closed_loop_presets,
+            ),
+            (
+                _length(data, "sensor", "light", "bands"),
+                len(memory.light.bands),
+                resize_light_bands,
+            ),
+        ]
+    if memory.motion_led is not None:
+        steps.append(
+            (
+                _length(data, "sensor", "presets"),
+                len(memory.presets),
+                resize_sensor_presets,
+            )
+        )
+    for wanted, count, resize in steps:
+        if wanted is not None and wanted != count:
+            try:
+                image = resize(image, wanted)
+            except LinkError as error:
+                raise ConfigError(str(error)) from error
+    return image
+
+
+METRIC_NAMES: Final = {name: number for number, name in METRIC_TYPES.items()}
+
+
+def _metric_type(value: object, where: str) -> int:
+    if isinstance(value, str) and value in METRIC_NAMES:
+        return METRIC_NAMES[value]
+    if isinstance(value, str) and value.startswith("type 0x"):
+        with suppress(ValueError):
+            return int(value[5:], 16)
+    msg = f"{where}.type: expected one of {', '.join(METRIC_NAMES)}, got {value!r}"
+    raise ConfigError(msg)
+
+
+def _write_metrics(result: Image, memory: DeviceMemory, data: Data) -> Image:
+    """Write the document's metrics list, if it differs from the device's.
+
+    Laid out as System Builder does (2026-12-01): a count at +0x12, 16-byte
+    records from +0x20, and the section ending after the last one.
+    """
+    found, items = _at(data, ("sensor", "metrics"))
+    if not isinstance(memory, Sensor) or not found or not isinstance(items, list):
+        return result
+    section = memory.sections.get(SENSOR_METRICS_SLOT)
+    if section is None:
+        return result  # a metrics list is reported when compared
+    records = b""
+    for index, item in enumerate(items):
+        where = f"sensor.metrics[{index}]"
+        record = bytes((BLANK,)) + _metric_type(
+            _get(item, "type", where), where
+        ).to_bytes(2)
+        for key in ("detection_s", "reporting_s", "update_s"):
+            value = _int(item, key, where)
+            if not 0 <= value <= NO_POINTER - 1:
+                msg = f"{where}.{key}: {value} isn't from 0 to 65534"
+                raise ConfigError(msg)
+            record += value.to_bytes(2)
+        records += record.ljust(METRIC_RECORD, bytes((BLANK,)))
+    base = section.address
+    current = result.data[
+        base + 0x20 : base + 0x20 + METRIC_RECORD * len(memory.metrics)
+    ]
+    if len(items) == len(memory.metrics) and records == current:
+        return result
+    end = base + 0x20 + len(records)
+    limit = min(
+        (s.address for s in memory.sections.values() if s.address > base),
+        default=len(result),
+    )
+    if end > limit:
+        msg = f"sensor.metrics: {len(items)} metrics don't fit before 0x{limit:04x}"
+        raise ConfigError(msg)
+    patched = bytearray(result.data)
+    patched[base + 1 : base + 3] = (end - base).to_bytes(2)
+    patched[base + 0x12 : base + 0x14] = len(items).to_bytes(2)
+    patched[base + 0x20 : end] = records
+    return Image(bytes(patched))
+
+
 def _agree(wanted: Data, memory: DeviceMemory) -> None:
     """Give areas shown twice the value that was applied, in both places.
 
@@ -1908,6 +2021,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
     type or out of range, programs don't assemble or don't fit, or something
     that can't be written was changed.
     """
+    dump = image
+    image = _resized(image, data)
     memory = decode(image)
     device = _get(data, "device", "")
     code, box = _int(device, "code", "device"), _int(device, "box", "device")
@@ -1934,7 +2049,8 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
         result = _write_cascade_programs(result, memory, data)
         if (text := _wanted_text(memory, data)) != memory.text:
             result = link_text(result, text)
-        if stamp is not None and result.data != image.data:
+        result = _write_metrics(result, memory, data)
+        if stamp is not None and result.data != dump.data:
             result = write_stamp(result, stamp)
     except (EncodeError, LinkError) as error:
         raise ConfigError(str(error)) from error

@@ -33,6 +33,12 @@ from dynalite_eeprom.config import (
 )
 from dynalite_eeprom.devices import SENSOR_SETTINGS_SLOT, button_records
 from dynalite_eeprom.functions import expand
+from dynalite_eeprom.link import (
+    LinkError,
+    resize_closed_loop_presets,
+    resize_light_bands,
+    resize_sensor_presets,
+)
 from dynalite_eeprom.report import render
 from dynalite_eeprom.site import AreaName
 
@@ -272,12 +278,12 @@ def test_bool_and_int_are_told_apart() -> None:
             r"sensor.presets\[1\].timeout_s: expected a whole number",
         ),
         (
-            lambda d: d["sensor"]["presets"].pop(),
+            lambda d: d["sensor"].update(presets="none"),
             r"sensor.presets: expected a list of 4 presets",
         ),
         (lambda d: d["sensor"].pop("light"), "sensor.light: missing"),
         (
-            lambda d: d["sensor"]["light"]["bands"].pop(),
+            lambda d: d["sensor"]["light"].update(bands="none"),
             r"sensor.light.bands: expected a list of 2 bands",
         ),
         (lambda d: d.pop("sensor"), "^sensor: missing"),
@@ -1762,6 +1768,7 @@ def test_export_sensor_metrics() -> None:
     metric = bytes.fromhex("ff 00 13 01 2c 0e 10 01 2c") + b"\xff" * 7
     builder.section(0x1B00, DATA, b"", slot=8, size=0x30)
     builder.put(0x1B10, b"\x01\xff\x00\x01").put(0x1B20, metric)
+    builder.section(0x1B80, DATA, b"", slot=9, size=0x10)  # the next section
     image = builder.image()
     data = _document(image)
     assert data["sensor"]["metrics"] == [  # type: ignore[index]
@@ -1775,8 +1782,24 @@ def test_export_sensor_metrics() -> None:
     assert "metric: motion event count, detection 300 s, reporting every 3600 s" in (
         render(decode(image)).splitlines()
     )
+    assert compile_config(data, image).data == image.data  # unchanged
     data["sensor"]["metrics"] = []  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"sensor\.metrics"):
+    removed = compile_config(data, image)
+    assert decode(removed).metrics == []  # type: ignore[attr-defined]
+    assert changes(image, removed) == [Change(0x1B02, b"\x20"), Change(0x1B13, b"\x00")]
+    data["sensor"]["metrics"] = [  # type: ignore[index]
+        {"type": "type 0x14", "detection_s": 60, "reporting_s": 300, "update_s": 60}
+    ]
+    added = decode(compile_config(data, image))
+    assert added.metrics[0].type == 0x14  # type: ignore[attr-defined]
+    data["sensor"]["metrics"][0]["type"] = "colour"  # type: ignore[index]
+    with pytest.raises(ConfigError, match="expected one of motion event count"):
+        compile_config(data, image)
+    data["sensor"]["metrics"][0].update(type="motion event count", update_s=70000)  # type: ignore[index]
+    with pytest.raises(ConfigError, match="70000 isn't from 0 to 65534"):
+        compile_config(data, image)
+    data["sensor"]["metrics"] = [data["sensor"]["metrics"][0] | {"update_s": 1}] * 20  # type: ignore[index]
+    with pytest.raises(ConfigError, match="20 metrics don't fit"):
         compile_config(data, image)
 
 
@@ -2053,3 +2076,89 @@ def test_compile_button_join() -> None:
     assert _buttons(_document(result))[2]["join"] == 0x0F
     del _buttons(data)[2]["join"]  # left out: stays as it is
     assert compile_config(data, image).data == image.data
+
+
+def _programs(memory: object) -> list[object]:
+    assert isinstance(memory, Sensor)
+    return [(p.on_motion, p.on_no_motion) for p in memory.presets]
+
+
+def test_resize_motion_presets() -> None:
+    """Add a preset (blank) and remove presets from the end; programs move along."""
+    image = sensor().image()
+    before = decode(image)
+    data = _document(image)
+    data["sensor"]["presets"].append({"preset": 5, "enabled": False})  # type: ignore[index]
+    grown = decode(compile_config(data, image))
+    assert isinstance(grown, Sensor)
+    assert len(grown.presets) == 5
+    assert grown.presets[4].blank
+    assert [
+        [i.raw for i in p or []]
+        for pair in _programs(grown)[:4]
+        for p in pair  # type: ignore[attr-defined]
+    ] == [[i.raw for i in p or []] for pair in _programs(before) for p in pair]  # type: ignore[attr-defined]
+    data = _document(image)
+    del data["sensor"]["presets"][2:]  # type: ignore[index]
+    shrunk = decode(compile_config(data, image))
+    assert isinstance(shrunk, Sensor)
+    assert len(shrunk.presets) == 2
+
+
+def test_resize_light_bands() -> None:
+    image = sensor().image()
+    data = _document(image)
+    bands = data["sensor"]["light"]["bands"]  # type: ignore[index]
+    bands.append({"number": 2, "low_lux": 0, "high_lux": 65535, "actions": None})
+    grown = decode(compile_config(data, image))
+    assert isinstance(grown, Sensor)
+    assert grown.light is not None
+    assert [(b.low_lux, b.high_lux) for b in grown.light.bands] == [
+        (0, 100),
+        (100, 0xFFFF),
+        (0, 0xFFFF),
+    ]
+    assert grown.light.bands[0].actions is not None
+    del bands[1:]
+    shrunk = decode(compile_config(data, image))
+    assert isinstance(shrunk, Sensor)
+    assert shrunk.light is not None
+    assert len(shrunk.light.bands) == 1
+
+
+def test_resize_closed_loop_presets_moves_the_open_loop_part() -> None:
+    image = _light_sensor().image()
+    data = _document(image)
+    data["sensor"]["light"]["closed_loop_presets"].append({"preset": 1})  # type: ignore[index]
+    result = compile_config(data, image)
+    assert result.data[0x0614:0x0616] == b"\x06\x40"  # the open-loop pointer
+    assert result.data[0x0630:0x0640] == bytes.fromhex(
+        "fe 00 ff 00 ff 00 ff 00 01 90 02 58 01 b8 ff ff"
+    )
+    light = _document(result)["sensor"]["light"]  # type: ignore[index]
+    assert light["closed_loop_presets"][0]["target_lux"] == 400
+    assert light["open_loop_update_ms"] == 17000
+    data = _document(_light_sensor(1).image())
+    data["sensor"]["light"]["closed_loop_presets"] = []  # type: ignore[index]
+    smaller = compile_config(data, _light_sensor(1).image())
+    assert smaller.data[0x0614:0x0616] == b"\x06\x30"
+
+
+def test_resizing_needs_the_usual_layout() -> None:
+    builder = _light_sensor()
+    builder.put(0x0614, b"\x06\x50")  # open loop not right after the presets
+    builder.put(0x0650, b"\xfe\x00\x00" + (17000).to_bytes(2))
+    image = builder.image()
+    data = _document(image)
+    data["sensor"]["light"]["closed_loop_presets"].append({"preset": 1})  # type: ignore[index]
+    with pytest.raises(ConfigError, match="don't follow the closed-loop presets"):
+        compile_config(data, image)
+
+
+@pytest.mark.parametrize(
+    "resize", [resize_sensor_presets, resize_light_bands, resize_closed_loop_presets]
+)
+def test_resizers_need_their_sections(resize: Callable[[Image, int], Image]) -> None:
+    image = MemoryBuilder(device_code=0xB3, model_id=888, size=0x8000).image()
+    with pytest.raises(LinkError, match="the sensor has no"):
+        resize(image, 1)

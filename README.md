@@ -320,8 +320,16 @@ such as `0x65`, because System Builder's percentages for it don't follow a
 simple scale (its 30 % is `0x4b`, its 40 % `0x65`).
 
 `sensor.metrics` lists the statistics a sensor reports on the bus
-(System Builder's Metrics tab: type, detection and reporting periods),
-read-only for now.
+(System Builder's Metrics tab: type, detection and reporting periods); add,
+change or remove entries.
+
+A sensor's motion `presets`, light `bands` and `closed_loop_presets` can be
+added (at the end) or removed (from the end), as System Builder does: a new
+motion preset is blank (set it up as above), a new band covers 0-65535 lux
+with no action, and a new closed-loop preset gets System Builder's
+defaults. The records and programs are laid out again (the open-loop part
+moves after the closed-loop presets), and compiling System Builder's own
+changes this way gives its bytes.
 
 Sensor programs are writable: each set-up preset's `on_motion` and
 `on_no_motion`, and each light band's `actions` (`null` for no action).
@@ -335,8 +343,7 @@ actions": one bit in the preset's flags, with its timeout and programs
 kept, so enabling it again restores what it did. A preset that was never
 set up (its record blank, shown as just `enabled: false`) is set up by
 giving it `enabled: true`, a `timeout_s` and its programs, as System
-Builder does (`flags` 0xfe, "no delay", unless given). The number of
-presets and bands can't be changed.
+Builder does (`flags` 0xfe, "no delay", unless given). 
 
 A panel's listeners start or stop a task when a matching message arrives.
 They're written in System Builder's syntax, `{task: 1, listen: 'Start(A=241,

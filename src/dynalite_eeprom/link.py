@@ -31,7 +31,7 @@ same, so a write only changes the bytes that differ.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from .container import Section, container_pointers
@@ -47,8 +47,11 @@ from .devices import (
     Sensor,
     decode,
 )
+from .devices import (
+    CLOSED_LOOP_PRESET as CLOSED_LOOP_RECORD,
+)
 from .image import BLANK, NO_POINTER, DecodeError, Image
-from .syntax import ProgramSyntaxError, assemble, position_dependent
+from .syntax import ProgramSyntaxError, assemble, format_program, position_dependent
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -679,3 +682,167 @@ def link_light_bands(image: Image, bands: Sequence[Sequence[str] | None]) -> Ima
         [(lines,) for lines in bands],
         _old_sensor_programs(image, table, found),
     )
+
+
+CLOSED_LOOP_DEFAULT: Final = bytes.fromhex(
+    "fe 00 ff 00 ff 00 ff 00 01 90 02 58 01 b8 ff ff"
+)
+"""The closed-loop preset System Builder adds: enabled, no override, levels
+0-100 %, target 400 lux, switch off at 600 and on at 440 (2026-12-01)."""
+NEW_BAND: Final = bytes.fromhex("00 00 ff ff ff ff")
+"""A band System Builder adds: 0 to 65535 lux, no action (2026-12-01)."""
+NEW_PRESET: Final = b"\xff" * PRESET_RECORD
+OPEN_LOOP_HEADER: Final = 0x0D
+"""The open-loop settings' bytes System Builder moves (+0x0D-+0x0F stay)."""
+"""A motion preset that isn't set up."""
+
+
+def _relink(
+    image: bytes,
+    table: _Records,
+    kept: Sequence[tuple[tuple[int, bytes] | None, Sequence[Instruction] | None]],
+) -> Image:
+    """Lay out the kept programs (and none for new records) after the records.
+
+    `kept` gives each kept pointer's old (address, bytes) and program, in
+    record order; records past them get no programs.
+    """
+    per_record = len(table.pointers)
+    programs: list[tuple[list[str] | None, ...]] = []
+    old: list[tuple[int, bytes] | None] = []
+    for index in range(table.count):
+        slots = kept[index * per_record : (index + 1) * per_record]
+        if not slots:
+            slots = [(None, None)] * per_record
+        programs.append(
+            tuple(None if p is None else format_program(p) for _, p in slots)
+        )
+        old.extend(before for before, _ in slots)
+    return _link_records(Image(image), table, programs, old)
+
+
+def _kept_programs(
+    image: Image, table: _Records, programs: Sequence[Sequence[Instruction] | None]
+) -> list[tuple[tuple[int, bytes] | None, Sequence[Instruction] | None]]:
+    return list(
+        zip(_old_sensor_programs(image, table, programs), programs, strict=True)
+    )
+
+
+def resize_sensor_presets(image: Image, count: int) -> Image:
+    """Return `image` with `count` motion presets, as System Builder lays them out.
+
+    New presets are added blank (not set up), removed ones are dropped from
+    the end, and the programs of the rest are packed after the records
+    again. System Builder does the same when the area's number of presets
+    changes (2026-12-01).
+    """
+    memory = _sensor(image)
+    section = memory.sections.get(SENSOR_SETTINGS_SLOT)
+    if section is None or memory.motion_led is None:
+        msg = "the sensor has no settings section"
+        raise LinkError(msg)
+    records = section.address + 0x20
+    old_table = _Records(
+        section,
+        records,
+        PRESET_RECORD,
+        PRESET_POINTERS,
+        len(memory.presets),
+        _limit(memory, section, image),
+        "preset",
+        1,
+    )
+    found = [
+        p for preset in memory.presets for p in (preset.on_motion, preset.on_no_motion)
+    ]
+    kept = _kept_programs(image, old_table, found)[: 2 * count]
+    data = bytearray(image.data)
+    data[section.address + 0x12 : section.address + 0x14] = count.to_bytes(2)
+    for index in range(len(memory.presets), count):
+        at = records + PRESET_RECORD * index
+        data[at : at + PRESET_RECORD] = NEW_PRESET
+    table = replace(old_table, count=count)
+    return _relink(bytes(data), table, kept)
+
+
+def resize_light_bands(image: Image, count: int) -> Image:
+    """Return `image` with `count` open-loop light bands.
+
+    A new band covers 0-65535 lux with no action, as System Builder adds
+    one; bands are dropped from the end; the band programs are packed
+    after the records again.
+    """
+    memory = _sensor(image)
+    section = memory.sections.get(LIGHT_DETECTOR_SLOT)
+    if section is None or memory.light is None:
+        msg = "the sensor has no light detector section"
+        raise LinkError(msg)
+    open_loop = image.u16(section.address + 0x14)
+    old_table = _Records(
+        section,
+        open_loop + 0x10,
+        BAND_RECORD,
+        BAND_POINTERS,
+        len(memory.light.bands),
+        _limit(memory, section, image),
+        "band",
+        0,
+    )
+    kept = _kept_programs(image, old_table, [b.actions for b in memory.light.bands])
+    data = bytearray(image.data)
+    data[open_loop + 1 : open_loop + 3] = count.to_bytes(2)
+    for index in range(len(memory.light.bands), count):
+        at = open_loop + 0x10 + BAND_RECORD * index
+        data[at : at + BAND_RECORD] = NEW_BAND
+    return _relink(bytes(data), replace(old_table, count=count), kept[:count])
+
+
+def resize_closed_loop_presets(image: Image, count: int) -> Image:
+    """Return `image` with `count` closed-loop presets.
+
+    The closed-loop records come just before the open-loop part, so that
+    part moves along by 16 bytes a record, with its band programs laid out
+    after it again, as System Builder does (2026-12-01). New presets get
+    System Builder's defaults; presets are dropped from the end.
+    """
+    memory = _sensor(image)
+    section = memory.sections.get(LIGHT_DETECTOR_SLOT)
+    if section is None or memory.light is None:
+        msg = "the sensor has no light detector section"
+        raise LinkError(msg)
+    closed = image.u16(section.address + 0x12)
+    open_loop = image.u16(section.address + 0x14)
+    before = len(memory.light.closed_loop_presets)
+    if open_loop != closed + 0x10 + CLOSED_LOOP_RECORD * before:
+        msg = "the open-loop settings don't follow the closed-loop presets"
+        raise LinkError(msg)
+    bands = memory.light.bands
+    old_table = _Records(
+        section,
+        open_loop + 0x10,
+        BAND_RECORD,
+        BAND_POINTERS,
+        len(bands),
+        _limit(memory, section, image),
+        "band",
+        0,
+    )
+    kept = _kept_programs(image, old_table, [b.actions for b in bands])
+    # System Builder moves the open-loop settings' first 13 bytes and the
+    # band records; it leaves the three bytes between them as they were.
+    header = image.data[open_loop : open_loop + OPEN_LOOP_HEADER]
+    band_records = image.data[
+        open_loop + 0x10 : open_loop + 0x10 + BAND_RECORD * len(bands)
+    ]
+    moved = closed + 0x10 + CLOSED_LOOP_RECORD * count
+    data = bytearray(image.data)
+    data[closed + 1 : closed + 3] = count.to_bytes(2)
+    for index in range(before, count):
+        at = closed + 0x10 + CLOSED_LOOP_RECORD * index
+        data[at : at + CLOSED_LOOP_RECORD] = CLOSED_LOOP_DEFAULT
+    data[moved : moved + OPEN_LOOP_HEADER] = header
+    data[moved + 0x10 : moved + 0x10 + len(band_records)] = band_records
+    data[section.address + 0x14 : section.address + 0x16] = moved.to_bytes(2)
+    table = replace(old_table, records=moved + 0x10)
+    return _relink(bytes(data), table, kept)
