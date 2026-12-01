@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix: `sensor.ir` showed the switching and ramping fades swapped
+  (switching is +0x19, ramping +0x16, placed by System Builder changes on
+  2026-12-01). Both were read-only, so nothing was written wrongly.
+
 ## 0.5.0 (2026-12-01)
 
 Most of what System Builder shows for panels and sensors is now decoded,

@@ -555,16 +555,17 @@ class Metric:
 class IRReceiver:
     """A sensor's IR receiver settings (slot 6, System Builder's IR Settings).
 
-    The fades are 24-bit, in 10 ms units (a 16-bit write at +0x14, the
-    preset fade, was confirmed; the top byte of each is assumed).
+    The fades are 24-bit, in 10 ms units: the preset fade at +0x13, the
+    ramping fade at +0x16 and the switching fade at +0x19 (each placed by a
+    System Builder change; until 0.5.1 the last two were swapped).
     """
 
     enabled: bool
     preset_fade_ms: int
     switch_fade_ms: int
-    """"Fade time for switching channel level"."""
+    """"Fade time for switching channel level" (+0x19)."""
     ramp_fade_ms: int
-    """"Fade time for ramping channel level"."""
+    """"Fade time for ramping channel level" (+0x16)."""
     ramp_wait_ms: int
     off_preset: int
     ramp_down_level: int
@@ -999,8 +1000,8 @@ def _read_ir(image: Image, section: Section) -> IRReceiver:
     return IRReceiver(
         enabled=not image.u8(base + 3) & IR_DISABLED,
         preset_fade_ms=fade(0x13),
-        switch_fade_ms=fade(0x16),
-        ramp_fade_ms=fade(0x19),
+        switch_fade_ms=fade(0x19),
+        ramp_fade_ms=fade(0x16),
         ramp_wait_ms=image.u8(base + 0x1C) * FADE_UNIT_MS,
         off_preset=image.u8(base + 0x20),
         ramp_down_level=image.u8(base + 0x21),

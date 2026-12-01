@@ -483,15 +483,15 @@ def test_sensor_ir_start_up_and_day_rhythms() -> None:
     assert (ir.enabled, ir.preset_fade_ms, ir.switch_fade_ms, ir.ramp_fade_ms) == (
         True,
         2000,
-        3000,
-        2000,
+        2000,  # +0x19
+        3000,  # +0x16
     )
     assert (ir.ramp_wait_ms, ir.off_preset, ir.ramp_down_level) == (500, 4, 0x65)
     assert level_percent(0x4B) == 30
     lines = render(memory).splitlines()
     assert "day rhythm areas: 19, 1, 1, 1, 1" in lines
     assert (
-        "IR: enabled, fades 2 s preset / 3 s switch / 2 s ramp, ramp wait 0.5 s, "
+        "IR: enabled, fades 2 s preset / 2 s switch / 3 s ramp, ramp wait 0.5 s, "
         "off preset 4, ramp down to 40 %"
     ) in lines
     plain = decode(sensor().image())
