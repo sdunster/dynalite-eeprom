@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-01)
+
+From a second round of System Builder changes on the test site. The YAML
+gains keys, so this is a minor release; documents exported by 0.5.0 still
+compile, to the same bytes.
 
 - Fix: `sensor.ir` showed the switching and ramping fades swapped
   (switching is +0x19, ramping +0x16, placed by System Builder changes on
-  2026-12-01). Both were read-only, so nothing was written wrongly.
+  2026-12-01). Both were read-only, so nothing was written wrongly. They're
+  writable now, so **export a sensor again before editing it**: a 0.5.0
+  document lists the two swapped, and compiling it would swap them on a
+  sensor whose two fades differ (none at the test site do).
 - Every IR setting is writable: `enabled`, the switching and ramping fades,
   `ramp_wait_s`, `off_preset` and the new `temperature_midpoint_c`, each
   placed by a System Builder change.
