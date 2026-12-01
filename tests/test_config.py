@@ -1456,9 +1456,9 @@ def test_compile_refuses_bad_or_unchecked_settings() -> None:
     data["settings"]["start_delay_s"] = 2.0  # type: ignore[index]
     with pytest.raises(ConfigError, match=r"settings\.start_delay_s"):
         compile_config(data, image)
-    relays = _relay_controller()
-    relays.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
-    image = relays.image()
+    unchecked = sensor()  # only a sensor's start-up preset is checked
+    unchecked.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
+    image = unchecked.image()
     data = _document(image)
     data["settings"]["default_dynet2"] = True  # type: ignore[index]
     with pytest.raises(ConfigError, match="default_dynet2 can't be written on this"):
@@ -1921,3 +1921,82 @@ def test_relay_controller_settings_and_channels() -> None:
     assert not any(
         line.startswith("start delay") for line in render(decode(image)).splitlines()
     )
+
+
+OUTPUT_RECORD_BYTES = bytes.fromhex("ff 00 00 fe 00 00 00 00 ff ff") + b"\xff" * 6
+
+
+def _relays_with_outputs() -> MemoryBuilder:
+    """Relay controller with output records in slot 4, laid out as Relays 2's."""
+    builder = _relay_controller()
+    builder.section(0x0430, DATA, b"", slot=4, size=0x20 + 16 * 12)
+    builder.put(0x0440, b"\x02\xff\x00\x0c")
+    for index in range(12):
+        builder.put(0x0450 + 16 * index, OUTPUT_RECORD_BYTES)
+    builder.put(0x0450 + 8, b"\x05\x10").put(0x0510, b"DS ex fan\x00")
+    return builder.section(0x50, DATA, SETTINGS, slot=1, size=0x33)
+
+
+def test_export_relay_outputs() -> None:
+    outputs = _document(_relays_with_outputs().image())["relay_controller"]["outputs"]  # type: ignore[index]
+    assert outputs[0] == {
+        "number": 1,
+        "area": 111,
+        "channel": 1,
+        "join": 0xFF,
+        "name": "DS ex fan",
+        "switching": False,
+        "min_level_pct": 0,
+        "max_level_pct": 100,
+        "on_delay_s": 0,
+        "off_delay_s": 0,
+    }
+    assert outputs[11]["name"] is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # As System Builder wrote them for Relays 2's output 12 (2026-12-01).
+        ("min_level_pct", 10, Change(0x0502, b"\x19")),
+        ("max_level_pct", 90, Change(0x0503, b"\xe4")),
+        ("on_delay_s", 2, Change(0x0505, b"\x02")),
+        ("off_delay_s", 3, Change(0x0507, b"\x03")),
+        ("switching", True, Change(0x0500, b"\xfe")),
+    ],
+)
+def test_compile_relay_output(key: str, value: object, change: Change) -> None:
+    image = _relays_with_outputs().image()
+    data = _document(image)
+    data["relay_controller"]["outputs"][11][key] = value  # type: ignore[index]
+    result = compile_config(data, image)
+    assert changes(image, result) == [change]
+    assert _document(result)["relay_controller"]["outputs"][11][key] == value  # type: ignore[index]
+    data["relay_controller"]["outputs"][11]["max_level_pct"] = 100  # type: ignore[index]
+    assert decode(compile_config(data, image)).outputs[11].max_level == 0xFE  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "change"),
+    [
+        # As System Builder wrote them on Relays 2 (2026-12-01).
+        ("area_zero_transmit", True, Change(0x70, b"\x03")),
+        ("default_dynet2", True, Change(0x61, b"\xfe")),
+    ],
+)
+def test_compile_relay_settings(key: str, value: object, change: Change) -> None:
+    image = _relays_with_outputs().image()
+    data = _document(image)
+    data["settings"][key] = value  # type: ignore[index]
+    assert changes(image, compile_config(data, image)) == [change]
+
+
+def test_relay_output_without_a_record() -> None:
+    image = _relay_controller().image()
+    data = _document(image)
+    assert "switching" not in data["relay_controller"]["outputs"][0]  # type: ignore[index]
+    memory = decode(image)
+    assert isinstance(memory, RelayController)
+    memory.outputs[0] = replace(memory.outputs[0], switching=True)
+    with pytest.raises(EncodeError, match="output 1: it has no settings record"):
+        encode(memory, image)

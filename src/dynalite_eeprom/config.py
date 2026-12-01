@@ -50,6 +50,7 @@ from .devices import (
     LightDetector,
     Listener,
     OffsetRow,
+    Output,
     Panel,
     RelayController,
     Sensor,
@@ -108,8 +109,8 @@ WRITABLE: Final = """\
 Writable now: the device name, `text`, `channels` (each record's area,
 channel and join; `role` is for reference), `settings` (on panels the
 start-up preset, area zero transmit, default to DyNet2 and area link; on
-sensors the start-up preset), relay outputs' area, channel
-and join,
+relay controllers all but the start-up preset; on sensors the start-up
+preset), relay outputs' area, channel, join, switching, levels and delays,
 panel buttons (label, flags,
 enable_when_panel_disabled, and a `function`, with dynet_mute, or `events`
 programs), panel indicators (mode, preset, led,
@@ -355,26 +356,30 @@ def _sensor_preset(
     }
 
 
-def sb_percent(level: int) -> int:
-    """Return a closed-loop level byte as the percentage System Builder shows.
+def sb_percent(level: int, full: int = BLANK) -> int:
+    """Return a level byte as the percentage System Builder shows.
 
     It writes floor(% x 2.54) and shows the byte rounded up again (99 % is
-    0xfb, 1 % is 0x02, 79 % is 0xc8); 0xFF means no limit, 100 %.
+    0xfb, 1 % is 0x02, 79 % is 0xc8, and on relay outputs 10 % is 0x19 and
+    90 % 0xe4); `full` (0xFF for no limit on closed-loop levels, 0xFE on
+    relay outputs) is 100 %.
     """
-    return 100 if level == BLANK else -(-level * 100 // FULL_LEVEL)
+    return 100 if level in {full, BLANK} else -(-level * 100 // FULL_LEVEL)
 
 
-def _sb_level(item: object, key: str, where: str, before: int) -> int:
+def _sb_level(
+    item: object, key: str, where: str, before: int, full: int = BLANK
+) -> int:
     """Read a percentage as System Builder writes it (unchanged keeps the byte)."""
     if isinstance(item, dict) and key not in item:
         return before
     percent = _int(item, key, where)
-    if percent == sb_percent(before):
+    if percent == sb_percent(before, full):
         return before
     if not 0 <= percent <= 100:
         msg = f"{where}.{key}: {percent} isn't from 0 to 100"
         raise ConfigError(msg)
-    return BLANK if percent == 100 else percent * FULL_LEVEL // 100
+    return full if percent == 100 else percent * FULL_LEVEL // 100
 
 
 def _offset_row(row: OffsetRow) -> Data:
@@ -478,19 +483,28 @@ def _ir(ir: IRReceiver) -> Data:
     }
 
 
+def _output(output: Output) -> Inline:
+    entry = Inline(
+        number=output.number,
+        area=output.channel.area,
+        channel=output.channel.channel,
+        join=Hex(output.channel.join),
+    )
+    if output.raw is not None:
+        entry.update(
+            name=output.name,
+            switching=output.switching,
+            min_level_pct=sb_percent(output.min_level, FULL_LEVEL),
+            max_level_pct=sb_percent(output.max_level, FULL_LEVEL),
+            on_delay_s=output.on_delay_s,
+            off_delay_s=output.off_delay_s,
+        )
+    return entry
+
+
 def _relay_controller(memory: RelayController) -> Data:
     # Area names are the text's A<n> keys, so they're shown (and edited) there.
-    return {
-        "outputs": [
-            Inline(
-                number=output.number,
-                area=output.channel.area,
-                channel=output.channel.channel,
-                join=Hex(output.channel.join),
-            )
-            for output in memory.outputs
-        ]
-    }
+    return {"outputs": [_output(output) for output in memory.outputs]}
 
 
 def _cascading(
@@ -933,7 +947,26 @@ def _apply_relay_controller(memory: RelayController, data: Data) -> None:
         )
         memory.channels[channel.index] = channel
         area_name = memory.text.get(f"A{channel.area}")
-        new_outputs.append(replace(output, channel=channel, area_name=area_name))
+        settings: dict[str, object] = {}
+        if output.raw is not None:
+            settings = {
+                "switching": _optional_bool(item, "switching", where, output.switching),
+                "min_level": _sb_level(
+                    item, "min_level_pct", where, output.min_level, FULL_LEVEL
+                ),
+                "max_level": _sb_level(
+                    item, "max_level_pct", where, output.max_level, FULL_LEVEL
+                ),
+                "on_delay_s": _optional_int(
+                    item, "on_delay_s", where, output.on_delay_s
+                ),
+                "off_delay_s": _optional_int(
+                    item, "off_delay_s", where, output.off_delay_s
+                ),
+            }
+        new_outputs.append(
+            replace(output, channel=channel, area_name=area_name, **settings)  # type: ignore[arg-type]
+        )
     memory.outputs = new_outputs
 
 

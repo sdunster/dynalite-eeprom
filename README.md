@@ -280,7 +280,7 @@ sensors and relay controllers: `startup_preset` (`previous`, `panic` or a
 preset number), `start_delay_s` (read-only), `area_zero_transmit`,
 `default_dynet2` and `area_link_optional_opcodes`. On panels all but the
 start delay are writable; on sensors the start-up preset; on relay
-controllers they're read-only until checked against System Builder.
+controllers all but the start delay (they have no start-up preset).
 
 `channels` lists the device's logical channel records: what each feature
 or button acts on. Each record's `area`, logical `channel` and `join` are
@@ -292,8 +292,11 @@ rows' channels), `IR temperature` and `day rhythm 1`-`5`. Records shown
 elsewhere (relay outputs, button targets) aren't listed.
 
 Relay controllers' outputs are writable: each output's `area`, logical
-`channel` and `join`, written in place in its channel record (the record's other
-bytes, such as System Builder's "duplicate" flag, stay as they are). Area
+`channel` and `join`, written in place in its channel record (the record's
+other bytes, such as System Builder's "duplicate" flag, stay as they are),
+and its settings record: `switching`, `min_level_pct` and `max_level_pct`
+(as System Builder writes them, floor(% x 2.54)), `on_delay_s` and
+`off_delay_s`. `name` (System Builder's channel name) is read-only. Area
 names are the `A<area>` keys in `text`.
 
 `sensor.light` shows and writes the light detector: `reporting` and

@@ -8,6 +8,10 @@
 - Every IR setting is writable: `enabled`, the switching and ramping fades,
   `ramp_wait_s`, `off_preset` and the new `temperature_midpoint_c`, each
   placed by a System Builder change.
+- Relay controllers: each output's settings record (slot 4) is decoded:
+  `name`, and writable `switching`, `min_level_pct`, `max_level_pct`,
+  `on_delay_s` and `off_delay_s`. Their `settings` (area zero transmit,
+  default to DyNet2, area link) are writable, as on panels.
 
 ## 0.5.0 (2026-12-01)
 

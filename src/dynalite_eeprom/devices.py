@@ -119,6 +119,9 @@ EVENT_NAMES: Final = ("press", "short press", "hold", "release")
 """What each of a button's four program slots seems to run on. Inferred
 from the button types that use them, not confirmed."""
 OUTPUTS_BY_MODEL: Final = {949: 12}
+RELAY_OUTPUT_SLOT: Final = 4
+"""A relay controller's output settings records."""
+OUTPUT_RECORD: Final = 16
 """Output channels of relay controllers, by model ID (949 = DDRC1220FR)."""
 MOTION_LED_BIT: Final = 0x04
 PERSISTENT_SECTION_SIZE: Final = 0x120
@@ -244,12 +247,31 @@ class Listener:
 
 @dataclass(frozen=True, slots=True)
 class Output:
-    """A relay controller output channel."""
+    """A relay controller output channel.
+
+    Its settings are a 16-byte record in slot 4 (count at +0x12, records
+    from +0x20), each placed by a System Builder change on Relays 2's spare
+    output (2026-12-01): ``FLAGS 00 MIN MAX ON16 OFF16 NAME16`` and six
+    unknown bytes.
+    """
 
     number: int
     """Numbered from 1."""
     channel: Channel
     area_name: str | None
+    name: str | None = None
+    """The output's name (System Builder's channel name), from the text the
+    record points to; None if it has none."""
+    switching: bool = False
+    """"Switching" (flags bit 0 clear)."""
+    min_level: int = 0
+    """Minimum level, a level byte (floor(% x 2.54); 10 % is 0x19)."""
+    max_level: int = 0xFE
+    """Maximum level (90 % is 0xE4)."""
+    on_delay_s: int = 0
+    off_delay_s: int = 0
+    raw: bytes | None = None
+    """The settings record as read, or None if there isn't one."""
 
 
 CASCADE_ROLES: Final = {0x00: "unoccupied", 0x01: "child", 0x02: "occupied"}
@@ -1154,19 +1176,44 @@ def _decode_sensor_safely(image: Image, memory: Sensor) -> None:
     _attempt(memory, "sensor settings", lambda: _decode_sensor(image, memory))
 
 
-def _decode_relay_controller(memory: RelayController) -> None:
+def _output_settings(
+    image: Image, section: Section | None, index: int
+) -> dict[str, object]:
+    """Read output `index`'s settings record, if the section has one."""
+    if section is None or index >= image.u16(section.address + 0x12):
+        return {}
+    raw = image.read(section.address + 0x20 + OUTPUT_RECORD * index, OUTPUT_RECORD)
+    pointer = int.from_bytes(raw[8:10])
+    name = None
+    if pointer != NO_POINTER and pointer < len(image):
+        text = image.data[pointer : image.data.find(b"\x00", pointer)]
+        name = text.decode("latin-1")
+    return {
+        "name": name,
+        "switching": not raw[0] & 0x01,
+        "min_level": raw[2],
+        "max_level": raw[3],
+        "on_delay_s": int.from_bytes(raw[4:6]),
+        "off_delay_s": int.from_bytes(raw[6:8]),
+        "raw": raw,
+    }
+
+
+def _decode_relay_controller(image: Image, memory: RelayController) -> None:
     count = OUTPUTS_BY_MODEL.get(memory.header.model_id)
     if count is None:
         memory.notes.append(
             f"outputs: unknown output count for model {memory.header.model_id}"
         )
         return
+    section = memory.sections.get(RELAY_OUTPUT_SLOT)
     for channel in memory.channels[:count]:
         memory.outputs.append(
             Output(
                 number=channel.index + 1,
                 channel=channel,
                 area_name=memory.text.get(f"A{channel.area}"),
+                **_output_settings(image, section, channel.index),  # type: ignore[arg-type]
             )
         )
 
@@ -1233,7 +1280,7 @@ def decode(image: Image) -> DeviceMemory:
         case Sensor():
             _decode_sensor_safely(image, memory)
         case RelayController():
-            _decode_relay_controller(memory)
+            _decode_relay_controller(image, memory)
         case Gateway():
             _decode_gateway(image, memory)
         case _:

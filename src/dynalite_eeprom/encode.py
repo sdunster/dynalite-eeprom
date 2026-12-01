@@ -14,6 +14,8 @@ Writable so far:
 - every device: the programming stamp;
 - every device: channel records' area, logical channel and join; on
   panels, also their off preset;
+- relay controllers: each output's switching, minimum and maximum level and
+  on and off delays; area zero transmit, default to DyNet2 and area link;
 - panels: the proximity timeout, Lightwash on or off, the start-up preset,
   area zero transmit, default to DyNet2 and area link for optional
   opcodes; sensors: the start-up preset;
@@ -56,10 +58,12 @@ from .devices import (
     MOTION_LED_BIT,
     NO_REQUESTS,
     OFFSET_POSITIVE,
+    OUTPUT_RECORD,
     PANEL_LIGHTWASH_SLOT,
     PANEL_PROXIMITY_SLOT,
     PANEL_TEMPERATURE_SLOT,
     PRESET_DISABLED,
+    RELAY_OUTPUT_SLOT,
     SENSOR_IR_SLOT,
     SENSOR_SETTINGS_SLOT,
     STARTUP_SLOT,
@@ -71,6 +75,7 @@ from .devices import (
     DeviceMemory,
     LightDetector,
     Panel,
+    RelayController,
     Sensor,
     SensorPreset,
     decode,
@@ -226,6 +231,7 @@ SETTINGS_WRITABLE: Final[dict[type, frozenset[str]]] = {
         {"area_zero_transmit", "default_dynet2", "area_link", "startup_preset"}
     ),
     Sensor: frozenset({"startup_preset"}),
+    RelayController: frozenset({"area_zero_transmit", "default_dynet2", "area_link"}),
 }
 """Device settings that have been checked against System Builder, by type."""
 
@@ -257,6 +263,27 @@ def _put_settings(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -
     if "startup_preset" in changed and wanted.startup_preset is not None:
         startup = original.sections[STARTUP_SLOT].address
         patch.uint(startup + 4, wanted.startup_preset, 2, "start-up preset")
+
+
+def _put_outputs(
+    patch: _Patch, memory: RelayController, original: RelayController
+) -> None:
+    """Write changed relay outputs' settings records."""
+    section = original.sections.get(RELAY_OUTPUT_SLOT)
+    for output, before in zip(memory.outputs, original.outputs, strict=False):
+        settings = ("switching", "min_level", "max_level", "on_delay_s", "off_delay_s")
+        if all(getattr(output, k) == getattr(before, k) for k in settings):
+            continue
+        if section is None or before.raw is None:
+            msg = f"output {before.number}: it has no settings record"
+            raise EncodeError(msg)
+        at = section.address + 0x20 + OUTPUT_RECORD * (before.number - 1)
+        what = f"output {before.number}"
+        patch.bit(at, 0x01, not output.switching)
+        patch.uint(at + 2, output.min_level, 1, f"{what} minimum level")
+        patch.uint(at + 3, output.max_level, 1, f"{what} maximum level")
+        patch.uint(at + 4, output.on_delay_s, 2, f"{what} on delay")
+        patch.uint(at + 6, output.off_delay_s, 2, f"{what} off delay")
 
 
 def _put_panel_features(patch: _Patch, memory: Panel, original: Panel) -> None:
@@ -531,6 +558,8 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
         _put_stamp(patch, memory.stamp)
     _put_channels(patch, memory, original)
     _put_settings(patch, memory, original)
+    if isinstance(memory, RelayController) and isinstance(original, RelayController):
+        _put_outputs(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):
         _put_indicators(patch, image, memory, original)
         _put_panel_temperature(patch, memory, original)
