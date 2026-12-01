@@ -279,6 +279,8 @@ CASCADE_ROLES: Final = {0x00: "unoccupied", 0x01: "child", 0x02: "occupied"}
 parent area gets an unoccupied and an occupied record, each child area a
 child record."""
 CASCADE_RECORD: Final = 16
+CASCADING_SLOTS: Final[dict[type, int]] = {}
+"""The area cascading section's slot, by device type (filled in below)."""
 CASCADE_FLAGS: Final = 0xFE
 """The flags byte of every cascading record seen."""
 
@@ -1232,6 +1234,8 @@ def _decode_gateway(image: Image, memory: Gateway) -> None:
         )
 
 
+CASCADING_SLOTS.update({Panel: PANEL_CASCADING_SLOT, Sensor: SENSOR_CASCADING_SLOT})
+
 _KINDS: Final[dict[int, type[DeviceMemory]]] = {
     PANEL: Panel,
     SENSOR: Sensor,
@@ -1261,7 +1265,7 @@ def decode(image: Image) -> DeviceMemory:
             "channels",
             lambda: memory.channels.extend(_read_channels(image, channels)),
         )
-    slot = {Panel: PANEL_CASCADING_SLOT, Sensor: SENSOR_CASCADING_SLOT}.get(kind)
+    slot = CASCADING_SLOTS.get(kind)
     if slot is not None and (cascading := memory.sections.get(slot)) is not None:
         _attempt(
             memory,

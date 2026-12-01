@@ -344,7 +344,10 @@ table and code move along. System Builder's documentation suggests about
 six listeners per device. A gateway's listeners are read-only.
 
 Area cascading (System Builder's "Corridor Linking": a corridor stays lit
-while a room off it is in use) is shown as `area_cascading`, read-only. The
+while a room off it is in use) is shown as `area_cascading`. Each record's
+`timeout_s` or `heartbeat_s` is writable, and so is its `program` as long
+as it keeps its length (a different preset or fade, say); other edits,
+such as the preset ranges or adding records, are refused for now. The
 parent area's device has an `unoccupied` record (after `timeout_s` without
 a heartbeat while at `presets`, run `program`) and an `occupied` one (on a
 heartbeat while at `presets`). Each child area's device has a `child`

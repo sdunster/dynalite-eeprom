@@ -14,6 +14,7 @@ Writable so far:
 - every device: the programming stamp;
 - every device: channel records' area, logical channel and join; on
   panels, also their off preset;
+- panels and sensors: area cascading records' timeouts and heartbeats;
 - relay controllers: each output's switching, minimum and maximum level and
   on and off delays; area zero transmit, default to DyNet2 and area link;
 - panels: the proximity timeout, Lightwash on or off, the start-up preset,
@@ -38,6 +39,8 @@ from .container import STAMP_ADDRESS, STAMP_EPOCH, container_pointers
 from .devices import (
     AREA_LINK,
     AREA_ZERO_TRANSMIT,
+    CASCADE_RECORD,
+    CASCADING_SLOTS,
     CHANNEL_FLAGS_OFFSET,
     CHANNEL_JOIN_OFFSET,
     CHANNEL_RECORD,
@@ -263,6 +266,21 @@ def _put_settings(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -
     if "startup_preset" in changed and wanted.startup_preset is not None:
         startup = original.sections[STARTUP_SLOT].address
         patch.uint(startup + 4, wanted.startup_preset, 2, "start-up preset")
+
+
+def _put_cascading(patch: _Patch, memory: DeviceMemory, original: DeviceMemory) -> None:
+    """Write area cascading records' timeouts and heartbeats (+2, 16-bit)."""
+    for index, (record, before) in enumerate(
+        zip(memory.cascading, original.cascading, strict=False)
+    ):
+        if record.time_s == before.time_s:
+            continue
+        if record.time_s is None or before.time_s is None:
+            msg = f"area cascading record {index}: its time can't be added or removed"
+            raise EncodeError(msg)
+        section = original.sections[CASCADING_SLOTS[type(original)]]
+        at = section.address + 0x20 + CASCADE_RECORD * index
+        patch.uint(at + 2, record.time_s, 2, f"area cascading record {index} time")
 
 
 def _put_outputs(
@@ -558,6 +576,7 @@ def encode(memory: DeviceMemory, image: Image) -> Image:
         _put_stamp(patch, memory.stamp)
     _put_channels(patch, memory, original)
     _put_settings(patch, memory, original)
+    _put_cascading(patch, memory, original)
     if isinstance(memory, RelayController) and isinstance(original, RelayController):
         _put_outputs(patch, memory, original)
     if isinstance(memory, Panel) and isinstance(original, Panel):

@@ -1138,12 +1138,49 @@ def test_export_area_cascading_beyond_the_channels() -> None:
     assert child["flags"] == 0xFF
 
 
-def test_area_cascading_is_read_only() -> None:
+def test_compile_area_cascading_times() -> None:
+    """The occupation timeout as System Builder wrote it on fd:10 (2026-12-01)."""
     image = cascading_panel().image()
     data = _document(image)
+    data["area_cascading"][0]["timeout_s"] = 75  # type: ignore[index]
+    assert changes(image, compile_config(data, image)) == [Change(0x3673, b"\x4b")]
+    data = _document(image)
     data["area_cascading"][2]["heartbeat_s"] = 60  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"area_cascading\[2\].heartbeat_s"):
+    result = compile_config(data, image)
+    assert _document(result)["area_cascading"][2]["heartbeat_s"] == 60  # type: ignore[index]
+
+
+def test_compile_area_cascading_programs_in_place() -> None:
+    """The unoccupied action's fade, as System Builder changed it (5 s to 6 s)."""
+    image = cascading_panel().image()
+    data = _document(image)
+    record = data["area_cascading"][0]  # type: ignore[index]
+    record["program"] = ["RecallPreset(LC=8, P=4, F=6)", "Null"]
+    result = compile_config(data, image)
+    ((change,),) = [changes(image, result)]
+    assert change.data == b"\x02\x58"  # 600 x 10 ms
+    record["program"] = [
+        "RecallPreset(LC=8, P=4, F=6)",
+        "RecallPreset(LC=8, P=3, F=6)",
+        "Null",
+    ]
+    with pytest.raises(ConfigError, match="only a program of the same length"):
         compile_config(data, image)
+    record["program"] = ["Nonsense()"]
+    with pytest.raises(ConfigError, match=r"area_cascading\[0\]\.program"):
+        compile_config(data, image)
+    data = _document(image)
+    data["area_cascading"][0]["presets"] = "2-3"  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"area_cascading\[0\]\.presets"):
+        compile_config(data, image)  # preset ranges aren't placed yet
+
+
+def test_area_cascading_times_cant_be_added() -> None:
+    image = cascading_panel().image()
+    memory = decode(image)
+    memory.cascading[1] = replace(memory.cascading[1], time_s=5)
+    with pytest.raises(EncodeError, match="its time can't be added or removed"):
+        encode(memory, image)
 
 
 def test_export_panel_temperature() -> None:

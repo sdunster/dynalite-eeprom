@@ -63,7 +63,7 @@ from .devices import (
 )
 from .encode import EncodeError, encode, write_stamp
 from .functions import expand, recognise
-from .image import BLANK
+from .image import BLANK, Image
 from .link import (
     TASK_SLOT,
     ButtonPrograms,
@@ -90,7 +90,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from .devices import Button, Channel
-    from .image import Image
     from .program import Instruction
     from .site import AreaNames
 
@@ -129,7 +128,8 @@ preset's enabled (a never-used one is set up when enabled), timeout_s,
 on_motion and on_no_motion
 programs, and the light settings (reporting, measurement, closed-loop
 settings, offset rows and closed_loop_presets) and each band's limits and
-actions (not the number of presets, closed-loop presets or bands). Everything
+actions (not the number of presets, closed-loop presets or bands), and
+area_cascading timeouts, heartbeats and same-length programs. Everything
 else is shown for reference: compiling refuses changes to it, and keeps the
 bytes it doesn't understand as they were. Programs are in System Builder's
 task syntax (see dynalite_eeprom.syntax); a function's area must match its
@@ -1435,10 +1435,55 @@ def _apply_panel_features(memory: Panel, data: Data) -> None:
         memory.lightwash = _optional_bool(panel, "lightwash", "panel", memory.lightwash)
 
 
+def _apply_cascading(memory: DeviceMemory, data: Data) -> None:
+    """Apply each area cascading record's timeout or heartbeat."""
+    items = data.get("area_cascading")
+    if not isinstance(items, list) or len(items) != len(memory.cascading):
+        return  # left out, or a different number: reported when compared
+    for index, (record, item) in enumerate(zip(memory.cascading, items, strict=True)):
+        key = "heartbeat_s" if record.role == "child" else "timeout_s"
+        if record.time_s is not None:
+            time = _optional_int(item, key, f"area_cascading[{index}]", record.time_s)
+            memory.cascading[index] = replace(record, time_s=time)
+
+
+def _write_cascade_programs(result: Image, memory: DeviceMemory, data: Data) -> Image:
+    """Write area cascading programs that keep their length, in place.
+
+    Such as a different preset or fade in a parent's action. A program of
+    another length would need the section laid out again, which isn't
+    supported yet.
+    """
+    items = data.get("area_cascading")
+    if not isinstance(items, list) or len(items) != len(memory.cascading):
+        return result
+    patched = bytearray(result.data)
+    for index, (record, item) in enumerate(zip(memory.cascading, items, strict=True)):
+        lines = item.get("program") if isinstance(item, dict) else None
+        if record.program is None or not isinstance(lines, list):
+            continue
+        where = f"area_cascading[{index}].program"
+        pointer = int.from_bytes(record.raw[6:8])
+        before = b"".join(instruction.raw for instruction in record.program)
+        try:
+            wanted = assemble([str(line) for line in lines], pointer)
+        except ProgramSyntaxError as error:
+            msg = f"{where}: {error}"
+            raise ConfigError(msg) from None
+        if wanted == before:
+            continue
+        if len(wanted) != len(before):
+            msg = f"{where}: only a program of the same length can be written yet"
+            raise ConfigError(msg)
+        patched[pointer : pointer + len(wanted)] = wanted
+    return Image(bytes(patched))
+
+
 def _apply(memory: DeviceMemory, data: Data) -> None:
     """Apply the document's writable fields to the decoded memory."""
     original = list(memory.channels)
     _apply_channels(memory, data)
+    _apply_cascading(memory, data)
     _apply_settings(memory, data)
     _apply_shown_twice(memory, data, original)
     if isinstance(memory, Sensor):
@@ -1870,6 +1915,7 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             result = link_tasks(result, _task_programs(data), listeners)
         if isinstance(memory, Sensor):
             result = _link_sensor(result, memory, data)
+        result = _write_cascade_programs(result, memory, data)
         if (text := _wanted_text(memory, data)) != memory.text:
             result = link_text(result, text)
         if stamp is not None and result.data != image.data:

@@ -12,6 +12,9 @@
   `name`, and writable `switching`, `min_level_pct`, `max_level_pct`,
   `on_delay_s` and `off_delay_s`. Their `settings` (area zero transmit,
   default to DyNet2, area link) are writable, as on panels.
+- Area cascading: each record's `timeout_s` or `heartbeat_s` is writable,
+  and its `program` when it keeps its length (a different preset or fade),
+  as System Builder changed them on a panel (2026-12-01).
 
 ## 0.5.0 (2026-12-01)
 
