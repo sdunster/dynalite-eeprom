@@ -2037,3 +2037,19 @@ def test_relay_output_without_a_record() -> None:
     memory.outputs[0] = replace(memory.outputs[0], switching=True)
     with pytest.raises(EncodeError, match="output 1: it has no settings record"):
         encode(memory, image)
+
+
+def test_compile_button_join() -> None:
+    """Button 3's join, as System Builder wrote it on the pantry (2026-12-01)."""
+    image = _paired_panel().image()
+    data = _document(image)
+    assert _buttons(data)[2]["join"] == 0xFF
+    _buttons(data)[2]["join"] = 0x0F
+    result = compile_config(data, image)
+    assert changes(image, result) == [
+        Change(0x0195, b"\x0f"),
+        Change(0x06D5, b"\x0f"),
+    ]
+    assert _buttons(_document(result))[2]["join"] == 0x0F
+    del _buttons(data)[2]["join"]  # left out: stays as it is
+    assert compile_config(data, image).data == image.data

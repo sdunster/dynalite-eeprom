@@ -110,7 +110,7 @@ channel and join; `role` is for reference), `settings` (on panels the
 start-up preset, area zero transmit, default to DyNet2 and area link; on
 relay controllers all but the start-up preset; on sensors the start-up
 preset), relay outputs' area, channel, join, switching, levels and delays,
-panel buttons (label, flags,
+panel buttons (label, join, flags,
 enable_when_panel_disabled, and a `function`, with dynet_mute, or `events`
 programs), panel indicators (mode, preset, led,
 lights, brightness levels and fade_s; a
@@ -214,6 +214,8 @@ def _button(
     names: AreaNames | None,
 ) -> Data:
     data: Data = {"number": button.number, "label": button.label}
+    if record is not None:
+        data["join"] = Hex(channels[record].join)
     data["flags"] = Hex(button.flags)
     data["enable_when_panel_disabled"] = not button.flags & ENABLED_WHEN_DISABLED
     settings = recognise(button, channels)
@@ -1111,6 +1113,19 @@ def _retarget_buttons(memory: Panel, data: Data) -> None:
             )
 
 
+def _apply_button_joins(memory: Panel, data: Data) -> None:
+    """Write each button's `join` to both of its channel records."""
+    buttons = _get(_get(data, "panel", ""), "buttons", "panel")
+    records = button_records(memory) or {}
+    for index, button in enumerate(buttons if isinstance(buttons, list) else []):
+        pair = records.get(index + 1)
+        if pair is None or not isinstance(button, dict) or "join" not in button:
+            continue  # a button without the usual records shows no join
+        join = _int(button, "join", f"panel.buttons[{index}]")
+        for record in pair:
+            memory.channels[record] = replace(memory.channels[record], join=join)
+
+
 def _follows(settings: Data) -> tuple[object, object] | None:
     """Return the function and preset a button's indicator follows, if known."""
     name = settings.get("name")
@@ -1498,6 +1513,7 @@ def _apply(memory: DeviceMemory, data: Data) -> None:
         _apply_panel_features(memory, data)
         _apply_indicators(memory, data)
         _retarget_buttons(memory, data)
+        _apply_button_joins(memory, data)
         _apply_panel_temperature(memory, data)
 
 

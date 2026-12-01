@@ -15,6 +15,8 @@
 - Area cascading: each record's `timeout_s` or `heartbeat_s` is writable,
   and its `program` when it keeps its length (a different preset or fade),
   as System Builder changed them on a panel (2026-12-01).
+- Panel buttons show and write `join`, the join of the button's two channel
+  records (System Builder's button "Join").
 
 ## 0.5.0 (2026-12-01)
 

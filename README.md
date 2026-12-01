@@ -208,6 +208,10 @@ panel at the test site), so a write changes only what differs, plus any
 programs that move. A program that branches to a fixed address instead of a
 label, or holds `Raw(…)` bytes, can't be moved.
 
+A button's `join` is the join of its two channel records (System Builder's
+button "Join"), writable. It's not the function's `join`, which is the
+program's flags byte (see `dynet_mute` below).
+
 `enable_when_panel_disabled` is System Builder's button setting of that
 name (bit 1 of `flags`). System Builder also changes the button's indicator
 mode when it sets it (`0x30` to `0x33` on a recall button); compiling
