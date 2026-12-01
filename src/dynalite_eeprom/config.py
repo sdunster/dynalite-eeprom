@@ -123,9 +123,9 @@ lightwash_area, panel temperature (control, broadcast, respond,
 offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
 follows control and broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
-day_rhythm_areas, ir preset_fade_s, ramp_down_level (as a byte when
-changed) and rc5_group, each preset's enabled (a never-used one is set
-up when enabled), timeout_s, on_motion and on_no_motion
+day_rhythm_areas, ir (ramp_down_level as a byte when changed), each
+preset's enabled (a never-used one is set up when enabled), timeout_s,
+on_motion and on_no_motion
 programs, and the light settings (reporting, measurement, closed-loop
 settings, offset rows and closed_loop_presets) and each band's limits and
 actions (not the number of presets, closed-loop presets or bands). Everything
@@ -473,6 +473,7 @@ def _ir(ir: IRReceiver) -> Data:
         "ramp_wait_s": ir.ramp_wait_ms / 1000,
         "off_preset": ir.off_preset,
         "ramp_down_level": f"{level_percent(ir.ramp_down_level)}%",
+        "temperature_midpoint_c": ir.temperature_midpoint_c,
         "rc5_group": chr(ord("A") + ir.rc5_group),
     }
 
@@ -1374,7 +1375,15 @@ def _apply_ir(memory: Sensor, sensor: object) -> None:
         group = ord(letter) - ord("A")
     memory.ir = replace(
         before,
+        enabled=_optional_bool(ir, "enabled", where, before.enabled),
         preset_fade_ms=_milliseconds(ir, "preset_fade_s", where, before.preset_fade_ms),
+        switch_fade_ms=_milliseconds(ir, "switch_fade_s", where, before.switch_fade_ms),
+        ramp_fade_ms=_milliseconds(ir, "ramp_fade_s", where, before.ramp_fade_ms),
+        ramp_wait_ms=_milliseconds(ir, "ramp_wait_s", where, before.ramp_wait_ms),
+        off_preset=_optional_int(ir, "off_preset", where, before.off_preset),
+        temperature_midpoint_c=_optional_int(
+            ir, "temperature_midpoint_c", where, before.temperature_midpoint_c
+        ),
         ramp_down_level=level,
         rc5_group=group,
     )

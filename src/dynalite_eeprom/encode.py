@@ -21,12 +21,10 @@ Writable so far:
   brightness levels and fade time; the temperature sensor's control, broadcast and
   respond flags, offset, trigger times and delta;
 - sensors: the motion LED, the global no-motion timeout, the action delay,
-  the resend inhibit period, the IR preset fade, ramp-down level and RC5
-  group, each preset's no-motion timeout and whether
-  its actions are enabled, and the light
-  detector's settings, closed-loop settings, offset rows and presets (not
-  their number), and band limits (not the number of bands or their
-  actions).
+  the resend inhibit period, the IR settings, each preset's no-motion
+  timeout and whether its actions are enabled, and the light detector's
+  settings, closed-loop settings, offset rows and presets (not their
+  number), and band limits (not the number of bands or their actions).
 """
 
 from __future__ import annotations
@@ -51,6 +49,7 @@ from .devices import (
     INDICATOR_LIGHTS,
     INDICATOR_RECORD,
     INDICATOR_SLOT,
+    IR_DISABLED,
     LED_DISABLED,
     LIGHT_DETECTOR_SLOT,
     LIGHTWASH_DISABLED,
@@ -349,19 +348,24 @@ def _put_sensor(patch: _Patch, memory: Sensor, original: Sensor) -> None:
 
 
 def _put_ir(patch: _Patch, memory: Sensor, original: Sensor) -> None:
-    """Write the IR settings System Builder changes have placed.
-
-    The preset fade, the ramp-down level and the RC5 group; the others
-    were matched by value only, so they aren't written yet.
-    """
+    """Write the IR settings (each placed by a System Builder change)."""
     wanted, before = memory.ir, original.ir
     section = original.sections.get(SENSOR_IR_SLOT)
     if wanted is None or before is None or section is None or wanted == before:
         return
     base = section.address
-    if wanted.preset_fade_ms != before.preset_fade_ms:
-        units = _fade_units(wanted.preset_fade_ms, "IR preset")
-        patch.uint(base + 0x13, units, 3, "IR preset fade")
+    patch.bit(base + 3, IR_DISABLED, not wanted.enabled)
+    for offset, name in ((0x13, "preset"), (0x16, "ramp"), (0x19, "switch")):
+        fade = getattr(wanted, f"{name}_fade_ms")
+        if fade != getattr(before, f"{name}_fade_ms"):
+            patch.uint(
+                base + offset, _fade_units(fade, f"IR {name}"), 3, f"IR {name} fade"
+            )
+    if wanted.ramp_wait_ms != before.ramp_wait_ms:
+        units = _fade_units(wanted.ramp_wait_ms, "IR ramp wait")
+        patch.uint(base + 0x1C, units, 1, "IR ramp wait")
+    patch.uint(base + 0x1D, wanted.temperature_midpoint_c, 1, "IR temperature midpoint")
+    patch.uint(base + 0x20, wanted.off_preset, 1, "IR off preset")
     patch.uint(base + 0x21, wanted.ramp_down_level, 1, "IR ramp-down level")
     patch.uint(base + 0x12, wanted.rc5_group, 1, "IR RC5 group")
 

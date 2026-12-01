@@ -5,6 +5,9 @@
 - Fix: `sensor.ir` showed the switching and ramping fades swapped
   (switching is +0x19, ramping +0x16, placed by System Builder changes on
   2026-12-01). Both were read-only, so nothing was written wrongly.
+- Every IR setting is writable: `enabled`, the switching and ramping fades,
+  `ramp_wait_s`, `off_preset` and the new `temperature_midpoint_c`, each
+  placed by a System Builder change.
 
 ## 0.5.0 (2026-12-01)
 

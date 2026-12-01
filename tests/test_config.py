@@ -1249,10 +1249,8 @@ def test_export_sensor_ir_start_up_and_day_rhythms() -> None:
         "ramp_wait_s": 0.5,
         "off_preset": 4,
         "ramp_down_level": "40%",
+        "temperature_midpoint_c": 0,
     }
-    sensor_data["ir"]["switch_fade_s"] = 4.0  # matched by value, not placed
-    with pytest.raises(ConfigError, match=r"sensor\.ir\.switch_fade_s"):
-        compile_config(data, image)
 
 
 def test_compile_disables_and_enables_a_sensor_preset() -> None:
@@ -1550,6 +1548,14 @@ def test_compile_enable_when_panel_disabled() -> None:
         ("preset_fade_s", 3.0, Change(0x0A14, b"\x01\x2c")),
         ("ramp_down_level", "0x4b", Change(0x0A21, b"\x4b")),
         ("rc5_group", "B", Change(0x0A12, b"\x01")),
+        # The rest as System Builder wrote them on the pantry sensor
+        # (2026-12-01 12:03-12:04).
+        ("switch_fade_s", 3.0, Change(0x0A1A, b"\x01\x2c")),
+        ("ramp_fade_s", 4.0, Change(0x0A18, b"\x90")),
+        ("ramp_wait_s", 0.7, Change(0x0A1C, b"\x46")),
+        ("off_preset", 3, Change(0x0A20, b"\x03")),
+        ("temperature_midpoint_c", 21, Change(0x0A1D, b"\x15")),
+        ("enabled", False, Change(0x0A03, b"\xff")),
     ],
 )
 def test_compile_sensor_ir(key: str, value: object, change: Change) -> None:

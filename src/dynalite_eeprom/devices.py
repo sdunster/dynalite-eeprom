@@ -85,8 +85,8 @@ opcodes" is true."""
 DAY_RHYTHM_RECORDS: Final = range(21, 26)
 """A sensor's channel records for "Rhythm Receive" day rhythms 1-5."""
 IR_DISABLED: Final = 0x01
-"""IR section header byte 3, bit 0: set when IR control is disabled (a guess,
-by analogy with Lightwash; every site sensor has it clear)."""
+"""IR section header byte 3, bit 0: set when IR "Control" is disabled
+(System Builder change, 2026-12-01)."""
 FADE_UNIT_MS: Final = 10
 GATEWAY_TASK_SLOT: Final = 19
 
@@ -567,7 +567,9 @@ class IRReceiver:
     ramp_fade_ms: int
     """"Fade time for ramping channel level" (+0x16)."""
     ramp_wait_ms: int
+    """"Ramping wait time" (+0x1C, 10 ms units)."""
     off_preset: int
+    """"Off preset" (+0x20)."""
     ramp_down_level: int
     """"Target level for ramping down", as a level byte (System Builder
     wrote 0x4b for 30 % and 0x65 for 40 %)."""
@@ -576,6 +578,8 @@ class IRReceiver:
     2026-12-01)."""
     raw: bytes
     """The section's 0x30 bytes."""
+    temperature_midpoint_c: int = 0
+    """"Temperature Midpoint" in whole °C (+0x1D; 21 was 0x15)."""
 
 
 @dataclass(slots=True, kw_only=True)
@@ -1007,6 +1011,7 @@ def _read_ir(image: Image, section: Section) -> IRReceiver:
         ramp_down_level=image.u8(base + 0x21),
         rc5_group=image.u8(base + 0x12),
         raw=image.read(base, 0x22),
+        temperature_midpoint_c=image.u8(base + 0x1D),
     )
 
 
