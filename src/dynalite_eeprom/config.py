@@ -475,6 +475,8 @@ def _sensor(memory: Sensor, names: AreaNames | None) -> Data:
             )
             for metric in memory.metrics
         ],
+        "tasks": _tasks(memory.tasks, channels, names),
+        "listeners": _listeners(memory.listeners),
     }
 
 
@@ -1852,18 +1854,26 @@ def _canonical_temperature(temperature: Data) -> Data:
     return temperature
 
 
+def _canonical_read_only_tasks(result: Data) -> None:
+    """Assemble the gateway's and sensors' tasks in `result`, for comparing.
+
+    They're read-only, so not checked before: a task that doesn't assemble
+    is left as text, and reported as changed.
+    """
+    for key in ("gateway", "sensor"):
+        part = result.get(key)
+        if isinstance(part, dict) and isinstance(part.get("tasks"), list):
+            with suppress(ProgramSyntaxError, KeyError, TypeError):
+                part["tasks"] = _canonical_tasks(part["tasks"])
+
+
 def _comparable(data: Data, *, targets: bool = False) -> Data:
     result = {k: v for k, v in data.items() if k != STAMP_KEY}
-    for key in ("panel", "gateway"):
+    for key in ("panel", "gateway", "sensor"):
         if isinstance(part := result.get(key), dict):
             result[key] = part = dict(part)
             _canonical_listeners(part)
-    gateway = result.get("gateway")
-    if isinstance(gateway, dict) and isinstance(gateway.get("tasks"), list):
-        # Read-only, so not checked before: one that doesn't assemble is
-        # left as text, and reported as changed.
-        with suppress(ProgramSyntaxError, KeyError, TypeError):
-            gateway["tasks"] = _canonical_tasks(gateway["tasks"])
+    _canonical_read_only_tasks(result)
     if isinstance(sensor := result.get("sensor"), dict):
         result["sensor"] = _canonical_sensor(sensor)
     if isinstance(records := result.get("area_cascading"), list):

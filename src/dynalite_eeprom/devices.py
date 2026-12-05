@@ -62,6 +62,9 @@ PRESET_DISABLED: Final = 0x01
 SENSOR_CASCADING_SLOT: Final = 17
 SENSOR_IR_SLOT: Final = 6
 SENSOR_METRICS_SLOT: Final = 8
+SENSOR_TASK_SLOT: Final = 19
+"""A sensor's task section, in the panels' format. Empty on every sensor
+dumped; whether sensors run tasks is untested."""
 """A sensor's Metrics list: a count at +0x12, 16-byte records from +0x20."""
 METRIC_RECORD: Final = 16
 METRIC_TYPES: Final = {0x13: "motion event count"}
@@ -624,6 +627,9 @@ class Sensor(DeviceMemory):
     21-25; 1 = unassigned)."""
     metrics: list[Metric] = field(default_factory=list)
     """Statistics the sensor reports on the bus (DyNet 2 metric data)."""
+    tasks: list[Task] = field(default_factory=list)
+    """Tasks in the task section (slot 19), laid out as a panel's are."""
+    listeners: list[Listener] = field(default_factory=list)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -982,6 +988,7 @@ def _decode_sensor(image: Image, memory: Sensor) -> None:
         memory.metrics = _read_metrics(image, metrics)
     if len(memory.channels) > DAY_RHYTHM_RECORDS[-1]:
         memory.day_rhythm_areas = [memory.channels[i].area for i in DAY_RHYTHM_RECORDS]
+    _decode_tasks(image, memory, SENSOR_TASK_SLOT)
 
 
 def _read_metrics(image: Image, section: Section) -> list[Metric]:
@@ -1214,7 +1221,7 @@ def _decode_gateway(image: Image, memory: Gateway) -> None:
     _decode_tasks(image, memory, GATEWAY_TASK_SLOT)
 
 
-def _decode_tasks(image: Image, memory: Panel | Gateway, slot: int) -> None:
+def _decode_tasks(image: Image, memory: Panel | Sensor | Gateway, slot: int) -> None:
     """Read the tasks and listeners in the task section at `slot`, if any."""
     if (tasks := memory.sections.get(slot)) is None:
         return

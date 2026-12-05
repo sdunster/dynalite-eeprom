@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Sensors show their task section (slot 19, laid out as a panel's) as
+  `sensor.tasks` and `sensor.listeners`, and `show` lists them. Every
+  sensor at the test site has an empty one. Read-only: whether sensors
+  run tasks hasn't been tested, so compiling refuses changes to them.
+  Documents exported before this still compile; `check` lists the two new
+  keys as only on the device until they're exported again.
+
 ## 0.6.0 (2026-12-01)
 
 From a second round of System Builder changes on the test site. The YAML

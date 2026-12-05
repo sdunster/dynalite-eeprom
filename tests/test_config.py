@@ -87,6 +87,16 @@ def _gateway() -> MemoryBuilder:
     )
 
 
+def _task_sensor() -> MemoryBuilder:
+    """A sensor with one task and a listener in its task section (slot 19)."""
+    return sensor().tasks(
+        19,
+        0x2000,
+        [PACKET + END],
+        listeners=[bytes.fromhex("ff 10 01 15 1c f1 0a 00 00 00 ff")],
+    )
+
+
 def _unsupported() -> MemoryBuilder:
     return MemoryBuilder(device_code=0x64, model_id=1117)
 
@@ -101,6 +111,7 @@ BUILDERS: list[Callable[[], MemoryBuilder]] = [
     temperature_panel,
     sensor,
     ir_sensor,
+    _task_sensor,
     _bare_sensor,
     _relay_controller,
     _gateway,
@@ -182,6 +193,44 @@ def test_export_sensor() -> None:
     assert medium["on_motion"] is None
     assert low["timeout_s"] == 30
     assert settings["light"]["bands"][1]["actions"] is None
+
+
+def test_export_sensor_tasks() -> None:
+    sensor_data = _document(_task_sensor().image())["sensor"]
+    assert isinstance(sensor_data, dict)
+    (task,) = sensor_data["tasks"]
+    assert task["number"] == 1
+    assert task["program"] is not None
+    assert sensor_data["listeners"] == [{"task": 1, "listen": "Start(A=241, P=1)"}]
+    assert "tasks:" in render(decode(_task_sensor().image()))
+    bare = _document(sensor().image())["sensor"]
+    assert isinstance(bare, dict)
+    assert (bare["tasks"], bare["listeners"]) == ([], [])
+
+
+def test_sensor_tasks_are_read_only() -> None:
+    image = _task_sensor().image()
+    data = _document(image)
+    data["sensor"]["tasks"][0]["program"] = ["Null"]  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"can't write these \(yet\): sensor.tasks"):
+        compile_config(data, image)
+    data = _document(image)
+    data["sensor"]["listeners"] = []  # type: ignore[index]
+    with pytest.raises(ConfigError, match=r"can't write these \(yet\): sensor.listen"):
+        compile_config(data, image)
+
+
+def test_documents_without_sensor_tasks_still_compile() -> None:
+    image = _task_sensor().image()
+    data = _document(image)
+    del data["sensor"]["tasks"]  # type: ignore[attr-defined]
+    del data["sensor"]["listeners"]  # type: ignore[attr-defined]
+    assert compile_config(data, image).data == image.data
+    # Drift checks still list them, as only on the device.
+    assert [(d.path, d.note) for d in compare(data, decode(image))] == [
+        ("sensor.tasks", "missing"),
+        ("sensor.listeners", "missing"),
+    ]
 
 
 def test_export_relay_controller_and_notes() -> None:

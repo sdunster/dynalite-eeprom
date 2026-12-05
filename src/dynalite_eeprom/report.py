@@ -435,6 +435,9 @@ def render(memory: DeviceMemory) -> str:
             lines += _panel(memory)
         case Sensor():
             lines += _sensor(memory)
+            lines += _tasks(memory.tasks, memory.channels) + _listeners(
+                memory.listeners
+            )
         case RelayController():
             lines += _relay_controller(memory)
         case Gateway():
