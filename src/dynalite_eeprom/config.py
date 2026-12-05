@@ -39,6 +39,7 @@ from .devices import (
     PRESET_DISABLED,
     PREVIOUS_PRESET,
     SENSOR_METRICS_SLOT,
+    SENSOR_TASK_SLOT,
     TEMPERATURE_NO_BROADCAST,
     TEMPERATURE_NO_CONTROL,
     CascadeRecord,
@@ -123,11 +124,12 @@ lights, brightness levels and fade_s; a
 button whose function changes gets the indicator System Builder gives that
 function, unless its indicator is edited too, and a toggle or ramp gets
 its off preset in its channel records), panel tasks (number, name and
-program), panel listeners (`listen` in System Builder's Start(…)/Stop(…)
-syntax, or a raw entry), panel proximity_timeout_s, lightwash and
-lightwash_area, panel temperature (control, broadcast, respond,
-offset_c from 0 to 12.7, min_trigger_s, max_trigger_s, delta_c; flags
-follows control and broadcast),
+program), sensor tasks (number and program), panel and sensor listeners
+(`listen` in System Builder's Start(…)/Stop(…) syntax, or a raw entry),
+panel proximity_timeout_s, lightwash and lightwash_area, panel
+temperature (control, broadcast, respond, offset_c from 0 to 12.7,
+min_trigger_s, max_trigger_s, delta_c; flags follows control and
+broadcast),
 sensor motion_led, no_motion_timeout_s, action_delay_s, resend_inhibit_s,
 day_rhythm_areas, ir (ramp_down_level as a byte when changed), each
 preset's enabled (a never-used one is set up when enabled), timeout_s,
@@ -1560,14 +1562,14 @@ def _button_programs(memory: Panel, data: Data) -> list[ButtonPrograms]:
     return result
 
 
-def _task_programs(data: Data) -> dict[int, list[str]]:
-    tasks = _get(_get(data, "panel", ""), "tasks", "panel")
+def _task_programs(tasks: object, path: str) -> dict[int, list[str]]:
+    """Return the programs of the task list at `path` (such as panel.tasks)."""
     if not isinstance(tasks, list):
-        msg = "panel.tasks: expected a list of tasks"
+        msg = f"{path}: expected a list of tasks"
         raise ConfigError(msg)
     result: dict[int, list[str]] = {}
     for index, task in enumerate(tasks):
-        where = f"panel.tasks[{index}]"
+        where = f"{path}[{index}]"
         number = _int(task, "number", where)
         program = _get(task, "program", where)
         if not (
@@ -2022,6 +2024,31 @@ def _agree(wanted: Data, memory: DeviceMemory) -> None:
             ]
 
 
+def _link_sensor_tasks(image: Image, memory: Sensor, data: Data) -> Image:
+    """Lay out the sensor's tasks and listeners, if the document gives them.
+
+    Either key may be left out (documents from before sensors showed them):
+    the device's own are kept for it. Tested on a DUS360CR on 2026-12-05: a
+    Start Task (physical 0x10) and a listener both ran a written task.
+    """
+    sensor = data.get("sensor")
+    if (
+        not isinstance(sensor, dict)
+        or not {"tasks", "listeners"} & sensor.keys()
+        or SENSOR_TASK_SLOT not in memory.sections
+    ):
+        return image
+    if "tasks" in sensor:
+        tasks = _task_programs(sensor["tasks"], "sensor.tasks")
+    else:
+        tasks = {t.number: format_program(t.program) for t in memory.tasks}
+    if "listeners" in sensor:
+        listeners = _listener_entries(sensor["listeners"], "sensor.listeners")
+    else:
+        listeners = [listener.raw for listener in memory.listeners]
+    return link_tasks(image, tasks, listeners)
+
+
 def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -> Image:
     """Return `image` with the configuration in `data` applied.
 
@@ -2053,9 +2080,11 @@ def compile_config(data: Data, image: Image, *, stamp: datetime | None = None) -
             listeners = _listener_entries(
                 _get(panel, "listeners", "panel"), "panel.listeners"
             )
-            result = link_tasks(result, _task_programs(data), listeners)
+            tasks = _task_programs(_get(panel, "tasks", "panel"), "panel.tasks")
+            result = link_tasks(result, tasks, listeners)
         if isinstance(memory, Sensor):
             result = _link_sensor(result, memory, data)
+            result = _link_sensor_tasks(result, memory, data)
         result = _write_cascade_programs(result, memory, data)
         if (text := _wanted_text(memory, data)) != memory.text:
             result = link_text(result, text)

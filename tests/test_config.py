@@ -208,16 +208,67 @@ def test_export_sensor_tasks() -> None:
     assert (bare["tasks"], bare["listeners"]) == ([], [])
 
 
-def test_sensor_tasks_are_read_only() -> None:
+def test_sensor_task_and_listener_edits() -> None:
     image = _task_sensor().image()
     data = _document(image)
-    data["sensor"]["tasks"][0]["program"] = ["Null"]  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"can't write these \(yet\): sensor.tasks"):
-        compile_config(data, image)
+    sensor_data = data["sensor"]
+    assert isinstance(sensor_data, dict)
+    sensor_data["tasks"] = [
+        {"number": 1, "program": ["Preset(A=19, P=2, F=1)", "Null"]},
+        {"number": 2, "program": ["Delay(1)", "Null"]},
+    ]
+    sensor_data["listeners"] = [{"task": 2, "listen": "Start(A=19, P=3)"}]
+    result = compile_config(data, image, stamp=NOW)
+    memory = decode(result)
+    assert isinstance(memory, Sensor)
+    assert [t.number for t in memory.tasks] == [1, 2]
+    edited = to_config(memory)["sensor"]
+    assert isinstance(edited, dict)
+    assert edited["listeners"] == [{"task": 2, "listen": "Start(A=19, P=3)"}]
+    # Only the new stamp, and the names the document left out.
+    assert [d.path for d in compare(data, memory)] == [
+        "programmed",
+        "sensor.tasks[0].name",
+        "sensor.tasks[1].name",
+    ]
+
+
+def test_the_device_tasks_are_kept_when_only_listeners_are_given() -> None:
+    image = _task_sensor().image()
     data = _document(image)
+    del data["sensor"]["tasks"]  # type: ignore[attr-defined]
     data["sensor"]["listeners"] = []  # type: ignore[index]
-    with pytest.raises(ConfigError, match=r"can't write these \(yet\): sensor.listen"):
+    memory = decode(compile_config(data, image))
+    assert isinstance(memory, Sensor)
+    assert ([t.number for t in memory.tasks], memory.listeners) == ([1], [])
+    data = _document(image)
+    del data["sensor"]["listeners"]  # type: ignore[attr-defined]
+    data["sensor"]["tasks"] = []  # type: ignore[index]
+    memory = decode(compile_config(data, image))
+    assert isinstance(memory, Sensor)
+    assert (memory.tasks, len(memory.listeners)) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("tasks", "nope", "sensor.tasks: expected a list of tasks"),
+        ("listeners", [{"task": 1}], r"sensor.listeners\[0\]: expected task"),
+    ],
+)
+def test_bad_sensor_tasks(key: str, value: object, message: str) -> None:
+    image = _task_sensor().image()
+    data = _document(image)
+    data["sensor"][key] = value  # type: ignore[index]
+    with pytest.raises(ConfigError, match=message):
         compile_config(data, image)
+
+
+def test_a_sensor_without_a_task_section_ignores_empty_tasks() -> None:
+    image = _bare_sensor().image()
+    data = _document(image)
+    assert data["sensor"]["tasks"] == []  # type: ignore[index]
+    assert compile_config(data, image).data == image.data
 
 
 def test_documents_without_sensor_tasks_still_compile() -> None:

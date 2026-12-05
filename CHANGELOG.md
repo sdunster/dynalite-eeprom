@@ -2,16 +2,20 @@
 
 ## Unreleased
 
+The YAML gains keys, so the next release is minor.
+
 - Sensors show their task section (slot 19, laid out as a panel's) as
   `sensor.tasks` and `sensor.listeners`, and `show` lists them. Every
-  sensor at the test site has an empty one. Read-only: whether sensors
-  run tasks hasn't been tested, so compiling refuses changes to them.
-  Documents exported before this still compile; `check` lists the two new
-  keys as only on the device until they're exported again.
-- `link_tasks` also lays out a sensor's tasks and listeners, in its slot 19
-  section, refusing ones that don't fit before the next section (0x3000 on
-  the test site's sensors, leaving about 3.8 KiB). `compile` doesn't use it
-  for sensors yet: that waits for a test on a real sensor.
+  sensor at the test site has an empty one. Documents exported before
+  this still compile; `check` lists the two new keys as only on the device
+  until they're exported again.
+- Sensor tasks (number and program) and listeners are writable, with the
+  panels' linker, which must fit them before the next section (0x3000 on
+  the test site's sensors, leaving about 3.8 KiB). On 2026-12-05 a task
+  written to a DUS360CR ran on a Start Task (physical 0x10) and on its
+  listener, and compiling that edit from YAML gives the bytes that were
+  written. Task names stay read-only. A document without `tasks` or
+  `listeners` keeps the device's own.
 
 ## 0.6.0 (2026-12-01)
 
