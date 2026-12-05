@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-05)
 
-The YAML gains keys, so the next release is minor.
+The YAML gains keys, so this is a minor release; documents exported by
+0.6.0 still compile, to the same bytes.
 
 - Sensors show their task section (slot 19, laid out as a panel's) as
   `sensor.tasks` and `sensor.listeners`, and `show` lists them. Every
