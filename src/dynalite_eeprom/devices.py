@@ -962,17 +962,7 @@ def _decode_panel(image: Image, memory: Panel) -> None:
             "indicators",
             lambda: memory.indicators.extend(_read_indicators(image, indicators)),
         )
-    if (tasks := sections.get(PANEL_TASK_SLOT)) is not None:
-        _attempt(
-            memory,
-            "tasks",
-            lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
-        )
-        _attempt(
-            memory,
-            "listeners",
-            lambda: memory.listeners.extend(_read_listeners(image, tasks)),
-        )
+    _decode_tasks(image, memory, PANEL_TASK_SLOT)
 
 
 def _decode_sensor(image: Image, memory: Sensor) -> None:
@@ -1221,17 +1211,23 @@ def _decode_relay_controller(image: Image, memory: RelayController) -> None:
 
 
 def _decode_gateway(image: Image, memory: Gateway) -> None:
-    if (tasks := memory.sections.get(GATEWAY_TASK_SLOT)) is not None:
-        _attempt(
-            memory,
-            "tasks",
-            lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
-        )
-        _attempt(
-            memory,
-            "listeners",
-            lambda: memory.listeners.extend(_read_listeners(image, tasks)),
-        )
+    _decode_tasks(image, memory, GATEWAY_TASK_SLOT)
+
+
+def _decode_tasks(image: Image, memory: Panel | Gateway, slot: int) -> None:
+    """Read the tasks and listeners in the task section at `slot`, if any."""
+    if (tasks := memory.sections.get(slot)) is None:
+        return
+    _attempt(
+        memory,
+        "tasks",
+        lambda: memory.tasks.extend(_read_tasks(image, tasks, memory.text)),
+    )
+    _attempt(
+        memory,
+        "listeners",
+        lambda: memory.listeners.extend(_read_listeners(image, tasks)),
+    )
 
 
 CASCADING_SLOTS.update({Panel: PANEL_CASCADING_SLOT, Sensor: SENSOR_CASCADING_SLOT})
