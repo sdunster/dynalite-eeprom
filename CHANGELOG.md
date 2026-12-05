@@ -8,6 +8,10 @@
   run tasks hasn't been tested, so compiling refuses changes to them.
   Documents exported before this still compile; `check` lists the two new
   keys as only on the device until they're exported again.
+- `link_tasks` also lays out a sensor's tasks and listeners, in its slot 19
+  section, refusing ones that don't fit before the next section (0x3000 on
+  the test site's sensors, leaving about 3.8 KiB). `compile` doesn't use it
+  for sensors yet: that waits for a test on a real sensor.
 
 ## 0.6.0 (2026-12-01)
 

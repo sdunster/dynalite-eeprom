@@ -41,6 +41,7 @@ from .devices import (
     EVENT_NAMES,
     LIGHT_DETECTOR_SLOT,
     SENSOR_SETTINGS_SLOT,
+    SENSOR_TASK_SLOT,
     DeviceMemory,
     Gateway,
     Panel,
@@ -243,10 +244,12 @@ class _TaskLayout:
     limit: int
 
 
-def _task_layout(image: Image, memory: Panel) -> _TaskLayout:
-    section = memory.sections.get(TASK_SLOT)
+def _task_layout(image: Image, memory: Panel | Sensor) -> _TaskLayout:
+    slot = TASK_SLOT if isinstance(memory, Panel) else SENSOR_TASK_SLOT
+    section = memory.sections.get(slot)
     if section is None:
-        msg = "the panel has no task section"
+        kind = "panel" if isinstance(memory, Panel) else "sensor"
+        msg = f"the {kind} has no task section"
         raise LinkError(msg)
     base = section.address
     listeners = image.u16(base + 0x12)
@@ -348,7 +351,7 @@ def link_tasks(
     tasks: Mapping[int, Sequence[str]],
     listeners: Sequence[bytes] | None = None,
 ) -> Image:
-    """Return `image` with the panel's tasks laid out anew.
+    """Return `image` with the panel's or sensor's tasks laid out anew.
 
     `tasks` maps task numbers (1-64) to program text; tasks not in it are
     left empty (``Null``). `listeners` gives the listener entries (16 bytes
@@ -358,10 +361,14 @@ def link_tasks(
     64-entry table. Raises `LinkError` for a task number out of range, a
     program that doesn't assemble, a malformed listener entry, or tasks that
     don't fit before the next section.
+
+    Sensors keep their task section at slot 19 in the panels' format.
+    Whether a sensor runs tasks is untested on hardware, so `compile_config`
+    doesn't link them yet.
     """
     memory = decode(image)
-    if not isinstance(memory, Panel):
-        msg = "only panels are supported"
+    if not isinstance(memory, Panel | Sensor):
+        msg = "only panels and sensors are supported"
         raise LinkError(msg)
     layout = _task_layout(image, memory)
     if bad := [n for n in tasks if not 1 <= n <= TASK_COUNT]:

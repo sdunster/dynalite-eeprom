@@ -299,8 +299,56 @@ def test_bad_tasks(tasks: dict[int, list[str]], message: str) -> None:
         link_tasks(_task_panel([END]), tasks)
 
 
+SENSOR_TASKS = 0x2000
+
+
+def _task_sensor() -> Image:
+    """A sensor's empty task section, as every sensor at the test site has.
+
+    ``02 00 40``, then ``01 ff 20 20 20 30`` (listeners at 0x2020, the task
+    table at 0x2030, no code) and two empty lists, followed here by another
+    section at 0x3000, as on every sensor at the test site.
+    """
+    builder = sensor()
+    builder.section(SENSOR_TASKS, 0x02, b"", slot=19, size=0x40)
+    builder.put(SENSOR_TASKS + 0x10, bytes.fromhex("01 ff 20 20 20 30"))
+    builder.put(SENSOR_TASKS + 0x20, bytes.fromhex("ff 00 00"))
+    builder.put(SENSOR_TASKS + 0x30, bytes.fromhex("ff 00 00"))
+    builder.section(0x3000, DATA, b"", slot=20, size=0x10)
+    return builder.image()
+
+
+def test_a_sensor_without_tasks_stays_empty() -> None:
+    image = _task_sensor()
+    memory = decode(image)
+    assert isinstance(memory, Sensor)
+    assert (memory.tasks, memory.listeners) == ([], [])
+    assert link_tasks(image, {}).data == image.data
+
+
+def test_first_task_and_listener_on_a_sensor() -> None:
+    image = _task_sensor()
+    listener = parse_listener("Start(A=19, P=3)", 1)
+    linked = link_tasks(image, {1: ["Preset(A=19, P=2, F=1)", "Null"]}, [listener])
+    memory = decode(linked)
+    assert isinstance(memory, Sensor)
+    (task,) = memory.tasks
+    assert format_program(task.program) == ["Preset(A=19, P=2, F=1)", "Null"]
+    (heard,) = memory.listeners
+    assert format_listener(heard) == "Start(A=19, P=3)"
+    # Only the task section changed, and it stays before the next section.
+    assert all(SENSOR_TASKS <= c.address < 0x3000 for c in changes(image, linked))
+
+
+def test_sensor_tasks_must_fit_before_the_next_section() -> None:
+    with pytest.raises(LinkError, match="fit before the next section at 0x3000"):
+        link_tasks(_task_sensor(), {1: ["INC"] * 0x1000})
+
+
 def test_task_sections_link_tasks_refuses() -> None:
-    with pytest.raises(LinkError, match="only panels"):
+    with pytest.raises(LinkError, match="only panels and sensors"):
+        link_tasks(MemoryBuilder(device_code=0x4C, size=0x8000).image(), {})
+    with pytest.raises(LinkError, match="the sensor has no task section"):
         link_tasks(MemoryBuilder(device_code=0xB3, size=0x8000).image(), {})
     with pytest.raises(LinkError, match="no task section"):
         link_tasks(MemoryBuilder().image(), {})
